@@ -24,6 +24,30 @@ run_gate() {
     fi
 }
 
+check_oscap_audit() {
+    local tmp_oscap
+    tmp_oscap=$(mktemp -d /tmp/hsp-oscap-test.XXXXXX)
+    trap 'rm -rf "$tmp_oscap"' RETURN
+    bash "$ROOT_DIR/scripts/hsp-openscap-audit.sh" "$tmp_oscap"
+    [[ -f "$tmp_oscap/oscap-summary.json" && -f "$tmp_oscap/before-after-report.md" ]]
+}
+
+check_backup_refuses_inhost_key() {
+    local tmp_bkp="$1"
+    ! HSP_BACKUP_KEY_FILE=/etc/hsp/nonexistent.key bash "$ROOT_DIR/scripts/hsp-backup.sh" "$ROLE" "$tmp_bkp"
+}
+
+check_backup_and_verify_restore() {
+    local tmp_bkp="$1"
+    local tmp_key="$2"
+    local enc
+    HSP_BACKUP_KEY_FILE="$tmp_key" bash "$ROOT_DIR/scripts/hsp-backup.sh" "$ROLE" "$tmp_bkp"
+    enc=$(find "$tmp_bkp" -maxdepth 1 -name '*.enc' -print -quit)
+    [[ -n "$enc" ]]
+    ! tar -tzf <(openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$enc" -pass "file:$tmp_key") | grep -q '\.key$'
+    HSP_BACKUP_KEY_FILE="$tmp_key" bash "$ROOT_DIR/scripts/hsp-restore.sh" "$enc" --verify-only
+}
+
 echo "======================================================================"
 echo " HSP Acceptance Test Suite (Rocky Linux 9) — Role: $ROLE"
 echo "======================================================================"
@@ -32,12 +56,7 @@ run_gate "hsp-ctl C11 Smoke Binary Build + ASan/UBSan + ELF PIE/RELRO" make -C "
 run_gate "hsp-ctl 5-Second Post-Deploy Smoke Check (role=$ROLE)" /usr/local/bin/hsp-ctl --role "$ROLE" --output /tmp/hsp-smoke-test.json
 run_gate "SELinux Enforcing Active (getenforce == Enforcing)" bash -c '[[ "$(getenforce)" == "Enforcing" ]]'
 run_gate "nftables Default-Deny Input Policy" bash -c 'nft list ruleset | grep -q "policy drop"'
-run_gate "OpenSCAP Tailored Rocky 9 Audit Engine" bash -c "
-    TMP_OSCAP=\$(mktemp -d /tmp/hsp-oscap-test.XXXXXX)
-    bash '$ROOT_DIR/scripts/hsp-openscap-audit.sh' \"\$TMP_OSCAP\"
-    [[ -f \"\$TMP_OSCAP/oscap-summary.json\" && -f \"\$TMP_OSCAP/before-after-report.md\" ]]
-    rm -rf \"\$TMP_OSCAP\"
-"
+run_gate "OpenSCAP Tailored Rocky 9 Audit Engine" check_oscap_audit
 run_gate "Daily AIDE Integrity Timer Enabled" systemctl is-enabled hsp-aide-check.timer
 run_gate "LUKS2 / Clevis Status Check" bash "$ROOT_DIR/scripts/hsp-luks-enroll.sh" --status
 
@@ -59,15 +78,8 @@ fi
 TMP_BKP=$(mktemp -d /tmp/hsp-bkp-test.XXXXXX)
 TMP_KEY=$(mktemp /tmp/hsp-escrow-key.XXXXXX)
 openssl rand -base64 32 > "$TMP_KEY"
-run_gate "Backup Refuses In-Host /etc/hsp Key Path (P0 Guard)" bash -c "
-    ! HSP_BACKUP_KEY_FILE=/etc/hsp/nonexistent.key bash '$ROOT_DIR/scripts/hsp-backup.sh' '$ROLE' '$TMP_BKP'
-"
-run_gate "Encrypted Backup + SHA-256 & Decryption Verify (External Key)" bash -c "
-    HSP_BACKUP_KEY_FILE='$TMP_KEY' bash '$ROOT_DIR/scripts/hsp-backup.sh' '$ROLE' '$TMP_BKP'
-    ENC=\$(ls '$TMP_BKP'/*.enc | head -n 1)
-    ! tar -tzf <(openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in \"\$ENC\" -pass file:'$TMP_KEY') | grep -q '\.key$'
-    HSP_BACKUP_KEY_FILE='$TMP_KEY' bash '$ROOT_DIR/scripts/hsp-restore.sh' \"\$ENC\" --verify-only
-"
+run_gate "Backup Refuses In-Host /etc/hsp Key Path (P0 Guard)" check_backup_refuses_inhost_key "$TMP_BKP"
+run_gate "Encrypted Backup + SHA-256 & Decryption Verify (External Key)" check_backup_and_verify_restore "$TMP_BKP" "$TMP_KEY"
 rm -rf "$TMP_BKP" "$TMP_KEY"
 
 echo "======================================================================"

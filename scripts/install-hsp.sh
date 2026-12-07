@@ -75,7 +75,7 @@ fi
 
 # Delegate full configuration to authoritative Ansible playbook
 ansible-playbook -c local -i 127.0.0.1, "$ROOT_DIR/ansible/playbooks/site.yml" \
-    --limit localhost -e "hsp_role=$ROLE hsp_repo_root=/opt/hsp"
+    --limit localhost -e "hsp_role=$ROLE hsp_repo_root=/opt/hsp hsp_non_interactive=$NON_INTERACTIVE"
 
 ln -sf /opt/hsp/scripts/hsp-status.sh /usr/local/bin/hsp-status
 

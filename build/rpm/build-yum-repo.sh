@@ -24,7 +24,7 @@ fi
 RING_DIR="$REPO_ROOT/$RING/x86_64"
 mkdir -p "$RING_DIR/Packages"
 
-if ! ls "$RPM_DIR"/*.rpm >/dev/null 2>&1; then
+if ! compgen -G "$RPM_DIR/*.rpm" >/dev/null; then
     echo "[HSP-REPO] ERROR: No .rpm files found in $RPM_DIR. Run build-hsp-rpm.sh first." >&2
     exit 1
 fi
