@@ -1,35 +1,45 @@
 ---
-# Hardened Server Platform (HSP) — Staged APT Update Ring Playbook
+# Hardened Server Platform (HSP) — Staged DNF Update Ring Playbook (Rocky Linux 9)
 # Rings: ci -> internal -> pilot -> stable
-# Honest Rollback: Verifies pre-update snapshot/backup, runs signed APT upgrade,
-# re-verifies hsp-ctl compliance gate, and flags reboot-required state.
+# Honest Rollback: Captures pre-update RPM manifest, applies signed DNF updates,
+# runs OpenSCAP drift check + hsp-ctl smoke check, and checks reboot requirement.
 
-- name: Staged Signed APT Update & Post-Update Health Gate
+- name: Staged Signed DNF Update & Post-Update Verification Gate
   hosts: "{{ target_ring | default('hsp_gw') }}"
   serial: 1
   become: true
   tasks:
-    - name: Capture pre-update package manifest for honest downgrade audit
-      ansible.builtin.shell: dpkg-query -W -f='${Package}=${Version}\n' > /var/lib/hsp/evidence/pre-update-packages.txt
+    - name: Capture pre-update RPM manifest for rollback audit
+      ansible.builtin.shell: rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort > /var/lib/hsp/evidence/pre-update-packages.txt
       changed_when: false
 
-    - name: Verify APT repository GPG signatures and update package index
-      ansible.builtin.apt:
+    - name: Verify GPG signatures and apply security updates within maintenance window
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        security: true
         update_cache: true
 
-    - name: Apply security/signed updates within maintenance window
-      ansible.builtin.apt:
-        upgrade: safe
+    - name: Re-verify HSP 5-second smoke check after patching
+      ansible.builtin.command: "/usr/local/bin/hsp-ctl --role {{ hsp_role }} --output /var/lib/hsp/evidence/post-update-smoke.json"
+      changed_when: false
 
-    - name: Re-verify HSP security baseline after patching (release gate)
-      ansible.builtin.command: "/usr/local/bin/hsp-ctl --role {{ hsp_role }} --output /var/lib/hsp/evidence/post-update-compliance.json"
+    - name: Run OpenSCAP post-update compliance verification
+      ansible.builtin.command: >
+        oscap xccdf eval
+        --profile xccdf_org.ssgproject.content_profile_cis_server_l1
+        --results /var/lib/hsp/evidence/post-update-oscap-arf.xml
+        --report /var/lib/hsp/evidence/post-update-oscap.html
+        /usr/share/xml/scap/ssg/content/ssg-rl9-ds.xml
+      failed_when: false
       changed_when: false
 
     - name: Check whether kernel/system reboot is required
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
-      register: reboot_flag
+      ansible.builtin.command: dnf needs-restarting -r
+      register: reboot_check
+      failed_when: false
+      changed_when: false
 
     - name: Report reboot status
       ansible.builtin.debug:
-        msg: "Host {{ inventory_hostname }} update verified. Reboot required: {{ reboot_flag.stat.exists }}"
+        msg: "Host {{ inventory_hostname }} update verified. Reboot required: {{ reboot_check.rc == 1 }}"

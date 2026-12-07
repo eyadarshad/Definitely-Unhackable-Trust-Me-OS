@@ -9,15 +9,15 @@
 #include <stdio.h>
 #include <time.h>
 
-#define HSP_VERSION          "1.0.0-rc1"
-#define HSP_PROFILE_NAME     "HSP-Ubuntu-24.04-Baseline"
+#define HSP_VERSION          "1.0.0-rc2"
+#define HSP_PROFILE_NAME     "HSP-Rocky9-Baseline"
 #define HSP_PROFILE_VERSION  "1.0.0"
-#define HSP_RELEASE_LABEL    "Prototype / Production-Style Engineering Release"
+#define HSP_RELEASE_LABEL    "Engineering Candidate (Rocky Linux 9 — Smoke Check Only; Compliance via OpenSCAP)"
 #define HSP_MAX_PATH         4096
 #define HSP_MAX_LINE         4096
 #define HSP_MAX_BUF          65536
 
-/* Deterministic exit codes for hsp-ctl and CI gates */
+/* Deterministic exit codes for hsp-ctl smoke check and CI gates */
 #define HSP_EXIT_OK              0
 #define HSP_EXIT_FAIL_MANDATORY  1
 #define HSP_EXIT_FAIL_WARNING    2

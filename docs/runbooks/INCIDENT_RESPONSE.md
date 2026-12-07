@@ -3,20 +3,20 @@
 Aligned with NIST SP 800-61 Rev. 3.
 
 ## 1. Severity Classification
-- **S1 Critical:** Active compromise, unauthorized root/sudoers edit (`hsp-watch` CRITICAL alert), or production outage of a supported role.
-- **S2 High:** AppArmor confinement violation on an exposed service, repeated unauthorized SSH probes on Management Net, or failed mandatory `hsp-ctl` control.
+- **S1 Critical:** Active compromise, unauthorized `/etc/sudoers` or identity modification (`auditd` / off-host `rsyslog` alert), or production outage of a supported role.
+- **S2 High:** SELinux AVC denial on an exposed service, repeated unauthorized SSH probes on Management Net, or failed OpenSCAP / `hsp-ctl` mandatory check.
 - **S3 Normal:** Non-critical configuration drift or expiring TLS certificate (<30 days).
 
 ## 2. Immediate Triage (First 15 Minutes)
-1. **Preserve Evidence:** Do not reboot immediately. Capture `hsp-evidence-bundle.sh` and copy `/var/log/hsp/hsp-watch.jsonl`, `/var/log/auth.log`, and `/var/log/sudo.log` off-host to `hsp-mgmt`.
-2. **Advisory Triage:** Run `hsp-ai-bridge --mode log-digest` on `hsp-mgmt` to summarize redacted tamper events. Never blindly apply AI suggestions.
-3. **Contain:** Isolate compromised host by disconnecting its Application Network virtual NIC in VMware Workstation or tightening `nftables`, while preserving Management Network forensic access if safe.
+1. **Preserve Evidence:** Do not reboot immediately. Capture `hsp-evidence-bundle.sh` and inspect off-host logs on `hsp-mgmt` (`/var/log/hsp/remote/`), `/var/log/secure`, and `/var/log/sudo.log`.
+2. **Audit Inspection:** Run `ausearch -k hsp_sudoers -k hsp_identity -k hsp_ssh_config`.
+3. **Contain:** Isolate compromised host by disconnecting its Application Network virtual NIC or tightening `nftables`, while preserving Management Network forensic access if safe.
 
 ## 3. Eradication & Recovery
 1. Revoke potentially exposed admin SSH keys (`hsp-breakglass.sh revoke-user <user>`).
-2. Rebuild the affected host from clean Ubuntu 24.04 LTS Autoinstall media rather than attempting in-place cleanup after a confirmed root compromise.
-3. Restore verified application data using `BACKUP_AND_RESTORE.md` and pass 100% of `hsp-ctl` mandatory checks before reconnecting ingress traffic.
+2. Rebuild the affected host from clean Rocky Linux 9 Kickstart/Packer media rather than attempting in-place cleanup after a confirmed root compromise.
+3. Restore verified application data using `BACKUP_AND_RESTORE.md` and pass OpenSCAP + `hsp-ctl` smoke checks before reconnecting ingress traffic.
 
-## 4. AppArmor Denial Triage Rule
-- **NEVER** resolve a denial by running `aa-disable` or leaving a production profile in `aa-complain`.
-- Inspect `dmesg | grep apparmor` and `ausearch -m AVC`. Distinguish workload misconfiguration from policy defect; add the narrowest required path rule, validate with `apparmor_parser -r -W`, and re-run `hsp-ctl`.
+## 4. SELinux Denial Triage Rule
+- **NEVER** resolve an SELinux denial by running `setenforce 0` or leaving a domain permissive.
+- Inspect `ausearch -m avc -ts recent`. Distinguish workload misconfiguration from a genuine policy requirement; verify file contexts (`restorecon`), author a minimal reviewed `.te` module in `policy/selinux/`, and re-verify with `hsp-ctl` and OpenSCAP.

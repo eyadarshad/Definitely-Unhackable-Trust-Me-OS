@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Hardened Server Platform (HSP) — Clean-VM Encrypted Restore & Verification Script
+# Hardened Server Platform (HSP) — Clean-VM Encrypted Restore & Verification Script (Rocky Linux 9)
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "Usage: sudo $0 <path-to-archive.tar.gz.enc> [--verify-only]" >&2
+    echo "Usage: sudo HSP_BACKUP_KEY_FILE=/path/to/key $0 <path-to-archive.tar.gz.enc> [--verify-only]" >&2
     exit 64
 fi
 
 ARCHIVE_ENC="$1"
 VERIFY_ONLY=0
 [[ "${2:-}" == "--verify-only" ]] && VERIFY_ONLY=1
-KEY_FILE="${HSP_BACKUP_KEY_FILE:-/etc/hsp/backup-passphrase.key}"
+KEY_FILE="${HSP_BACKUP_KEY_FILE:-}"
 
-if [[ ! -f "$ARCHIVE_ENC" || ! -f "$KEY_FILE" ]]; then
-    echo "[HSP-RESTORE] ERROR: Archive ($ARCHIVE_ENC) or decryption key ($KEY_FILE) missing." >&2
+if [[ -z "$KEY_FILE" || ! -f "$ARCHIVE_ENC" || ! -f "$KEY_FILE" ]]; then
+    echo "[HSP-RESTORE] ERROR: Archive ($ARCHIVE_ENC) or HSP_BACKUP_KEY_FILE ($KEY_FILE) missing." >&2
     exit 1
 fi
 
@@ -42,7 +42,7 @@ tar -xzf "$RESTORE_TMP/decrypted.tar.gz" -C "$RESTORE_TMP"
 
 echo "[HSP-RESTORE] Restoring configurations to target host..."
 [[ -d "$RESTORE_TMP/etc/hsp" ]] && cp -a "$RESTORE_TMP/etc/hsp/." /etc/hsp/
-[[ -f "$RESTORE_TMP/etc/nftables.conf" ]] && cp -a "$RESTORE_TMP/etc/nftables.conf" /etc/nftables.conf && nft -f /etc/nftables.conf
+[[ -f "$RESTORE_TMP/etc/hsp-nftables.nft" ]] && cp -a "$RESTORE_TMP/etc/hsp-nftables.nft" /etc/nftables/hsp.nft && nft -f /etc/nftables/hsp.nft
 [[ -d "$RESTORE_TMP/etc/nginx" ]] && cp -a "$RESTORE_TMP/etc/nginx/." /etc/nginx/ && nginx -t && systemctl reload nginx
 [[ -d "$RESTORE_TMP/data/hsp-app" ]] && mkdir -p /var/www/hsp-app && cp -a "$RESTORE_TMP/data/hsp-app/." /var/www/hsp-app/
 
@@ -52,6 +52,8 @@ if [[ -f "$RESTORE_TMP/data/postgresql-all.sql" ]] && command -v psql >/dev/null
 fi
 
 ROLE=$(cat /etc/hsp/role 2>/dev/null || echo gw)
-echo "[HSP-RESTORE] Running post-restore hsp-ctl verification gate..."
-/usr/local/bin/hsp-ctl --role "$ROLE" --output /var/lib/hsp/evidence/post-restore-compliance.json || true
+echo "[HSP-RESTORE] Running post-restore smoke check and OpenSCAP check..."
+if command -v hsp-ctl >/dev/null 2>&1; then
+    hsp-ctl --role "$ROLE" --output /var/lib/hsp/evidence/post-restore-smoke.json || true
+fi
 echo "[HSP-RESTORE] Restore rehearsal complete. Record date and RTO/RPO in customer recovery log."

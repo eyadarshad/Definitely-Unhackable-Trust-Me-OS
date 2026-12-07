@@ -1,0 +1,33 @@
+#!/usr/sbin/nft -f
+# Hardened Server Platform (HSP) — Role D: Identity Provider (hsp-idp)
+# Exposure: HTTPS/LDAPS/Kerberos strictly from Management & Private App VLANs; SSH from Mgmt Net only
+
+flush ruleset
+
+define MGMT_NET = { 10.20.0.0/24, 192.168.56.0/24, 192.168.100.0/24 }
+define INTERNAL_CAMPUS = { 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 }
+
+table inet hsp_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        ip protocol icmp icmp type { echo-request, destination-unreachable } limit rate 5/second accept
+
+        # SSH strictly from Management VLAN
+        ip saddr $MGMT_NET tcp dport 22 ct state new limit rate 10/minute accept
+
+        # OIDC/HTTPS (443, 8443) and LDAPS (636) / Kerberos (88, 464) from internal VLANs only
+        ip saddr $INTERNAL_CAMPUS tcp dport { 88, 443, 464, 636, 8443 } ct state new accept
+        ip saddr $INTERNAL_CAMPUS udp dport { 88, 464 } ct state new accept
+
+        limit rate 5/minute log prefix "HSP_IDP_DROP_IN: " flags all
+        drop
+    }
+
+    chain forward { type filter hook forward priority 0; policy drop; }
+    chain output  { type filter hook output priority 0; policy accept; }
+}

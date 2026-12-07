@@ -2,6 +2,14 @@
 build/bin/
 build/tests/
 build/dist/
+build/rpmbuild/
+build/images/
+build/release-evidence/
+
+# Frontend build artifacts
+ui/node_modules/
+ui/dist/
+*.tsbuildinfo
 
 # Generated VMware lab (recreate with vmware/setup-vmware-lab.ps1)
 vmware/vms/

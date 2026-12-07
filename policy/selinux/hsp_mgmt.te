@@ -1,0 +1,18 @@
+# Hardened Server Platform (HSP) — SELinux Custom Policy Module (Role C: Management Collector)
+# Narrowly scoped policy allowing syslogd_t (rsyslog) to read /etc/hsp/tls (cert_t)
+# and write aggregated logs under /var/log/hsp/remote (var_log_t).
+
+module hsp_mgmt 1.0.0;
+
+require {
+    type syslogd_t;
+    type cert_t;
+    type var_log_t;
+    class dir { add_name create getattr open read search write };
+    class file { append create getattr open read write };
+}
+
+allow syslogd_t cert_t:dir { getattr open read search };
+allow syslogd_t cert_t:file { getattr open read };
+allow syslogd_t var_log_t:dir { add_name create getattr open read search write };
+allow syslogd_t var_log_t:file { append create getattr open read write };

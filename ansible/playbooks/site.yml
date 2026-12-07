@@ -1,47 +1,113 @@
 ---
-# Hardened Server Platform (HSP) — Authoritative Declarative Deployment Playbook
+# Hardened Server Platform (HSP) — Authoritative Declarative Deployment Playbook (Rocky Linux 9)
+# Single Source of Truth for both Packer/Kickstart builds and local/remote Ansible runs.
 # Enforces strict role separation: one server, one primary trust role.
 
-- name: Apply HSP Baseline Hardening & C11 Toolchain
-  hosts: hsp_all
+- name: Apply HSP Baseline Hardening (Rocky Linux 9 + SELinux + OpenSCAP)
+  hosts: hsp_all,localhost
   become: true
+  vars:
+    effective_role: "{{ hsp_role | default('gw') }}"
+    hsp_root: "{{ hsp_repo_root | default('/opt/hsp') }}"
   tasks:
-    - name: Ensure required security packages are installed
-      ansible.builtin.apt:
+    - name: Verify target OS is Rocky Linux 9 or AlmaLinux 9
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution in ['Rocky', 'AlmaLinux', 'RedHat']
+          - ansible_distribution_major_version == '9'
+        fail_msg: "HSP commercial v1.0 requires Rocky Linux 9 or AlmaLinux 9 (x86-64-v2)."
+
+    - name: Ensure required Rocky 9 security, OpenSCAP, and SELinux packages are installed
+      ansible.builtin.dnf:
         name:
-          - apparmor
-          - apparmor-utils
+          - openssh-server
           - nftables
-          - auditd
-          - audispd-plugins
+          - audit
           - aide
           - rsyslog
           - rsyslog-gnutls
-          - build-essential
-          - libssl-dev
-          - libcurl4-openssl-dev
+          - openscap-scanner
+          - scap-security-guide
+          - policycoreutils-python-utils
+          - selinux-policy-targeted
+          - gcc
+          - make
           - openssl
           - mokutil
-          - gnupg
+          - gnupg2
+          - python3
+          - chrony
         state: present
-        update_cache: true
 
-    - name: Create HSP system users (least privilege)
-      ansible.builtin.user:
-        name: "{{ item }}"
-        system: true
-        shell: /usr/sbin/nologin
-        create_home: false
+    - name: Create hspadmins group and HSP directories
+      ansible.builtin.group:
+        name: hspadmins
+        state: present
+
+    - name: Ensure HSP directories exist with strict permissions
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
       loop:
-        - hspwatch
-        - hspcollect
-        - hspai
-        - hspstatus
+        - { path: /etc/hsp, mode: "0755" }
+        - { path: /etc/hsp/tls, mode: "0750" }
+        - { path: /etc/nftables, mode: "0750" }
+        - { path: /var/lib/hsp/evidence, mode: "0750" }
+        - { path: /var/log/sudo-io, mode: "0700" }
+        - { path: /var/backups/hsp, mode: "0700" }
+
+    - name: Record assigned HSP role
+      ansible.builtin.copy:
+        content: "{{ effective_role }}\n"
+        dest: /etc/hsp/role
+        mode: "0644"
+
+    - name: Install baseline catalogue and exception register
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/profiles/baseline/{{ item }}"
+        dest: "/etc/hsp/{{ item }}"
+        remote_src: true
+        mode: "0644"
+      loop:
+        - control-catalogue.json
+        - exceptions.json
+
+    - name: Build and install hsp-ctl 5-second post-deploy smoke check
+      ansible.builtin.command: "make -C {{ hsp_root }} all install"
+      changed_when: true
+
+    - name: Enforce SELinux targeted mode persistently
+      ansible.posix.selinux:
+        policy: targeted
+        state: enforcing
+      ignore_errors: true
+
+    - name: Ensure /etc/selinux/config sets SELINUX=enforcing
+      ansible.builtin.lineinfile:
+        path: /etc/selinux/config
+        regexp: '^SELINUX='
+        line: 'SELINUX=enforcing'
+
+    - name: Harden /dev/shm mount options
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '\s/dev/shm\s'
+        line: 'tmpfs /dev/shm tmpfs defaults,nodev,nosuid,noexec 0 0'
+      register: shm_fstab
+
+    - name: Remount /dev/shm if fstab updated
+      ansible.builtin.command: mount -o remount,nodev,nosuid,noexec /dev/shm
+      when: shm_fstab.changed
+      failed_when: false
 
     - name: Deploy kernel sysctl hardening baseline
       ansible.builtin.copy:
-        src: ../../profiles/baseline/sysctl-hsp.conf
+        src: "{{ hsp_root }}/profiles/baseline/sysctl-hsp.conf"
         dest: /etc/sysctl.d/99-hsp-hardening.conf
+        remote_src: true
         owner: root
         group: root
         mode: "0644"
@@ -49,18 +115,20 @@
 
     - name: Deploy hardened SSH configuration drop-in
       ansible.builtin.copy:
-        src: ../../profiles/baseline/sshd-hsp.conf
+        src: "{{ hsp_root }}/profiles/baseline/sshd-hsp.conf"
         dest: /etc/ssh/sshd_config.d/99-hsp-hardening.conf
+        remote_src: true
         owner: root
         group: root
         mode: "0600"
         validate: /usr/sbin/sshd -t -f %s
       notify: Reload sshd
 
-    - name: Deploy logged least-privilege sudoers policy
+    - name: Deploy logged least-privilege sudoers policy (with log_input/log_output)
       ansible.builtin.copy:
-        src: ../../profiles/baseline/sudoers-hsp
+        src: "{{ hsp_root }}/profiles/baseline/sudoers-hsp"
         dest: /etc/sudoers.d/99-hsp-sudo
+        remote_src: true
         owner: root
         group: root
         mode: "0440"
@@ -68,8 +136,9 @@
 
     - name: Deploy auditd baseline rules
       ansible.builtin.copy:
-        src: ../../profiles/baseline/audit-hsp.rules
+        src: "{{ hsp_root }}/profiles/baseline/audit-hsp.rules"
         dest: /etc/audit/rules.d/99-hsp.rules
+        remote_src: true
         owner: root
         group: root
         mode: "0640"
@@ -77,105 +146,314 @@
 
     - name: Deploy role-specific default-deny nftables policy
       ansible.builtin.copy:
-        src: "../../policy/nftables/hsp-{{ hsp_role }}.nft"
-        dest: /etc/nftables.conf
+        src: "{{ hsp_root }}/policy/nftables/hsp-{{ effective_role }}.nft"
+        dest: /etc/nftables/hsp.nft
+        remote_src: true
         owner: root
         group: root
         mode: "0600"
         validate: /usr/sbin/nft -c -f %s
       notify: Reload nftables
 
-    - name: Deploy hsp-watch AppArmor profile and systemd unit
+    - name: Include HSP nftables policy in /etc/sysconfig/nftables.conf
       ansible.builtin.copy:
-        src: "{{ item.src }}"
-        dest: "{{ item.dest }}"
-        mode: "{{ item.mode }}"
+        content: "include \"/etc/nftables/hsp.nft\"\n"
+        dest: /etc/sysconfig/nftables.conf
+        mode: "0600"
+      notify: Reload nftables
+
+    - name: Label /etc/hsp/tls for SELinux cert_t access
+      ansible.builtin.command: semanage fcontext -a -t cert_t "/etc/hsp/tls(/.*)?"
+      changed_when: false
+      failed_when: false
+
+    - name: Restore SELinux contexts on /etc/hsp/tls
+      ansible.builtin.command: restorecon -Rv /etc/hsp/tls
+      changed_when: false
+      failed_when: false
+
+    - name: Deploy mutual-TLS rsyslog forwarding on managed roles (gw, db)
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/profiles/roles/role-mgmt/rsyslog-client-tls.conf"
+        dest: /etc/rsyslog.d/90-hsp-forward-tls.conf
+        remote_src: true
+        mode: "0640"
+      when: effective_role in ['gw', 'db']
+      notify: Restart rsyslog
+
+    - name: Enable core security services (sshd, auditd, nftables, rsyslog, chronyd)
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
       loop:
-        - { src: ../../policy/apparmor/usr.local.bin.hsp-watch, dest: /etc/apparmor.d/usr.local.bin.hsp-watch, mode: "0644" }
-        - { src: ../../policy/systemd/hsp-watch.service, dest: /etc/systemd/system/hsp-watch.service, mode: "0644" }
-      notify:
-        - Reload apparmor
-        - Restart hsp-watch
+        - sshd
+        - auditd
+        - nftables
+        - rsyslog
+        - chronyd
+
+    - name: Initialize AIDE database if absent
+      ansible.builtin.command: aide --init
+      args:
+        creates: /var/lib/aide/aide.db.new.gz
+      failed_when: false
+
+    - name: Activate initial AIDE baseline database
+      ansible.builtin.copy:
+        src: /var/lib/aide/aide.db.new.gz
+        dest: /var/lib/aide/aide.db.gz
+        remote_src: true
+        mode: "0600"
+      args:
+        creates: /var/lib/aide/aide.db.gz
+      failed_when: false
+
+    - name: Install and enable daily AIDE integrity check timer
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/policy/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        remote_src: true
+        mode: "0644"
+      loop:
+        - hsp-aide-check.service
+        - hsp-aide-check.timer
+
+    - name: Enable hsp-aide-check.timer
+      ansible.builtin.systemd:
+        name: hsp-aide-check.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Optionally enable SSH MFA drop-in when hsp_enable_ssh_mfa=true
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/profiles/baseline/sshd-hsp-mfa.conf"
+        dest: /etc/ssh/sshd_config.d/98-hsp-mfa.conf
+        remote_src: true
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+      when: hsp_enable_ssh_mfa | default(false) | bool
+      notify: Reload sshd
+
+    - name: Include Wazuh FIM/SIEM & optional ClamAV/YARA tasks
+      ansible.builtin.include_tasks: ../roles/wazuh/tasks/main.yml
+
+    - name: Include Extra Institutional Roles (idp, dns, app)
+      ansible.builtin.include_tasks: ../roles/extra_roles/tasks/main.yml
 
   handlers:
     - name: Reload sysctl
       ansible.builtin.command: sysctl --system
       changed_when: true
     - name: Reload sshd
-      ansible.builtin.systemd: { name: ssh, state: reloaded }
+      ansible.builtin.systemd: { name: sshd, state: reloaded }
     - name: Reload auditd
       ansible.builtin.command: augenrules --load
       changed_when: true
     - name: Reload nftables
       ansible.builtin.systemd: { name: nftables, state: restarted, enabled: true }
-    - name: Reload apparmor
-      ansible.builtin.systemd: { name: apparmor, state: reloaded, enabled: true }
-    - name: Restart hsp-watch
-      ansible.builtin.systemd: { name: hsp-watch, state: restarted, enabled: true, daemon_reload: true }
+    - name: Restart rsyslog
+      ansible.builtin.systemd: { name: rsyslog, state: restarted, enabled: true }
+    - name: Restart wazuh-agent
+      ansible.builtin.systemd: { name: wazuh-agent, state: restarted, enabled: true }
 
 - name: Deploy Role A — Hardened Nginx TLS Web Gateway (hsp-gw)
-  hosts: hsp_gw
+  hosts: hsp_gw,localhost
   become: true
+  vars:
+    effective_role: "{{ hsp_role | default('gw') }}"
+    hsp_root: "{{ hsp_repo_root | default('/opt/hsp') }}"
+  when: effective_role == 'gw'
   tasks:
     - name: Install nginx
-      ansible.builtin.apt: { name: nginx, state: present }
-    - name: Deploy hardened Nginx TLS & reverse proxy configs
-      ansible.builtin.copy:
-        src: "{{ item.src }}"
-        dest: "{{ item.dest }}"
-        mode: "0644"
-      loop:
-        - { src: ../../profiles/roles/role-gw/hsp-tls-hardening.conf, dest: /etc/nginx/conf.d/hsp-tls-hardening.conf }
-        - { src: ../../profiles/roles/role-gw/hsp-gateway.conf, dest: /etc/nginx/sites-available/hsp-gateway.conf }
-        - { src: ../../policy/apparmor/usr.sbin.nginx.hsp, dest: /etc/apparmor.d/usr.sbin.nginx }
-    - name: Enable Nginx gateway and disable default site
+      ansible.builtin.dnf:
+        name: nginx
+        state: present
+
+    - name: Ensure Nginx gateway directories exist
       ansible.builtin.file:
-        path: /etc/nginx/sites-enabled/default
-        state: absent
-    - name: Run hsp-ctl Role A compliance verification gate
-      ansible.builtin.command: /usr/local/bin/hsp-ctl --role gw --output /var/lib/hsp/evidence/latest-compliance.json
-      changed_when: false
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /var/www/hsp-app
+        - /etc/nginx/conf.d
+        - /etc/systemd/system/nginx.service.d
 
-- name: Deploy Role B — Hardened Private PostgreSQL Server (hsp-db)
-  hosts: hsp_db
-  become: true
-  tasks:
-    - name: Install postgresql
-      ansible.builtin.apt: { name: postgresql, state: present }
-    - name: Deploy hardened PostgreSQL config
-      ansible.builtin.copy:
-        src: ../../profiles/roles/role-db/hsp-postgresql.conf
-        dest: /etc/postgresql/16/main/conf.d/99-hsp-hardening.conf
-        owner: postgres
-        group: postgres
-        mode: "0640"
-    - name: Run hsp-ctl Role B compliance verification gate
-      ansible.builtin.command: /usr/local/bin/hsp-ctl --role db --output /var/lib/hsp/evidence/latest-compliance.json
-      changed_when: false
-
-- name: Deploy Role C — Management Bastion, Evidence Collector & Advisory AI (hsp-mgmt)
-  hosts: hsp_mgmt
-  become: true
-  tasks:
-    - name: Deploy hsp-collect, hsp-ai-bridge AppArmor profiles and systemd units
+    - name: Deploy hardened Nginx TLS, gateway, and systemd configs
       ansible.builtin.copy:
         src: "{{ item.src }}"
         dest: "{{ item.dest }}"
+        remote_src: true
         mode: "0644"
       loop:
-        - { src: ../../policy/apparmor/usr.local.bin.hsp-collect, dest: /etc/apparmor.d/usr.local.bin.hsp-collect }
-        - { src: ../../policy/apparmor/usr.local.bin.hsp-ai-bridge, dest: /etc/apparmor.d/usr.local.bin.hsp-ai-bridge }
-        - { src: ../../policy/systemd/hsp-collect.service, dest: /etc/systemd/system/hsp-collect.service }
-        - { src: ../../policy/systemd/hsp-status.service, dest: /etc/systemd/system/hsp-status.service }
-    - name: Enable hsp-collect and read-only status portal
+        - { src: "{{ hsp_root }}/profiles/roles/role-gw/hsp-tls-hardening.conf", dest: /etc/nginx/conf.d/00-hsp-tls-hardening.conf }
+        - { src: "{{ hsp_root }}/profiles/roles/role-gw/hsp-gateway.conf", dest: /etc/nginx/conf.d/hsp-gateway.conf }
+        - { src: "{{ hsp_root }}/profiles/roles/role-gw/nginx-hsp-hardening.conf", dest: /etc/systemd/system/nginx.service.d/hsp-hardening.conf }
+
+    - name: Compile and install SELinux hsp_gateway module
+      ansible.builtin.shell: |
+        checkmodule -M -m -o /tmp/hsp_gateway.mod "{{ hsp_root }}/policy/selinux/hsp_gateway.te" && \
+        semodule_package -o /tmp/hsp_gateway.pp -m /tmp/hsp_gateway.mod && \
+        semodule -i /tmp/hsp_gateway.pp && \
+        rm -f /tmp/hsp_gateway.mod /tmp/hsp_gateway.pp
+      changed_when: true
+
+    - name: Install sample loopback backend and TLS expiry timer
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/policy/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        remote_src: true
+        mode: "0644"
+      loop:
+        - hsp-cert-check.service
+        - hsp-cert-check.timer
+
+    - name: Install hsp-backend loopback systemd unit
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=HSP Sample Internal Application Backend (127.0.0.1:8080)
+          After=network.target
+          [Service]
+          Type=simple
+          User=nobody
+          ExecStart=/usr/bin/python3 {{ hsp_root }}/profiles/roles/role-gw/hsp-backend.py
+          Restart=on-failure
+          NoNewPrivileges=yes
+          PrivateTmp=yes
+          ProtectSystem=strict
+          [Install]
+          WantedBy=multi-user.target
+        dest: /etc/systemd/system/hsp-backend.service
+        mode: "0644"
+
+    - name: Validate nginx syntax and enable Role A services
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Enable and start nginx, hsp-backend, and cert timer
       ansible.builtin.systemd:
         name: "{{ item }}"
         enabled: true
         state: restarted
         daemon_reload: true
       loop:
-        - hsp-collect
-        - hsp-status
-    - name: Run hsp-ctl Role C compliance verification gate
-      ansible.builtin.command: /usr/local/bin/hsp-ctl --role mgmt --output /var/lib/hsp/evidence/latest-compliance.json
+        - hsp-backend
+        - nginx
+        - hsp-cert-check.timer
+
+    - name: Run hsp-ctl 5-second Role A smoke check
+      ansible.builtin.command: /usr/local/bin/hsp-ctl --role gw --output /var/lib/hsp/evidence/latest-smoke.json
+      changed_when: false
+
+- name: Deploy Role B — Hardened Private PostgreSQL Server (hsp-db)
+  hosts: hsp_db,localhost
+  become: true
+  vars:
+    effective_role: "{{ hsp_role | default('gw') }}"
+    hsp_root: "{{ hsp_repo_root | default('/opt/hsp') }}"
+  when: effective_role == 'db'
+  tasks:
+    - name: Install postgresql-server
+      ansible.builtin.dnf:
+        name:
+          - postgresql-server
+          - postgresql
+        state: present
+
+    - name: Initialize PostgreSQL data directory if absent
+      ansible.builtin.command: postgresql-setup --initdb
+      args:
+        creates: /var/lib/pgsql/data/PG_VERSION
+
+    - name: Ensure PostgreSQL conf.d exists
+      ansible.builtin.file:
+        path: /var/lib/pgsql/data/conf.d
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0750"
+
+    - name: Deploy hardened PostgreSQL config and pg_hba.conf
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        remote_src: true
+        owner: postgres
+        group: postgres
+        mode: "0640"
+      loop:
+        - { src: "{{ hsp_root }}/profiles/roles/role-db/hsp-postgresql.conf", dest: /var/lib/pgsql/data/conf.d/99-hsp-hardening.conf }
+        - { src: "{{ hsp_root }}/profiles/roles/role-db/pg_hba-hsp.conf", dest: /var/lib/pgsql/data/pg_hba.conf }
+
+    - name: Ensure postgresql.conf includes conf.d
+      ansible.builtin.lineinfile:
+        path: /var/lib/pgsql/data/postgresql.conf
+        line: "include_dir = 'conf.d'"
+        state: present
+
+    - name: Compile and install SELinux hsp_database module
+      ansible.builtin.shell: |
+        checkmodule -M -m -o /tmp/hsp_database.mod "{{ hsp_root }}/policy/selinux/hsp_database.te" && \
+        semodule_package -o /tmp/hsp_database.pp -m /tmp/hsp_database.mod && \
+        semodule -i /tmp/hsp_database.pp && \
+        rm -f /tmp/hsp_database.mod /tmp/hsp_database.pp
+      changed_when: true
+
+    - name: Enable and start PostgreSQL
+      ansible.builtin.systemd:
+        name: postgresql
+        enabled: true
+        state: restarted
+
+    - name: Run hsp-ctl 5-second Role B smoke check
+      ansible.builtin.command: /usr/local/bin/hsp-ctl --role db --output /var/lib/hsp/evidence/latest-smoke.json
+      changed_when: false
+
+- name: Deploy Role C — Management Bastion & Mutual-TLS Log Collector (hsp-mgmt)
+  hosts: hsp_mgmt,localhost
+  become: true
+  vars:
+    effective_role: "{{ hsp_role | default('gw') }}"
+    hsp_root: "{{ hsp_repo_root | default('/opt/hsp') }}"
+  when: effective_role == 'mgmt'
+  tasks:
+    - name: Ensure remote log directory exists
+      ansible.builtin.file:
+        path: /var/log/hsp/remote
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Deploy rsyslog mutual-TLS collector config
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/profiles/roles/role-mgmt/rsyslog-mgmt-tls.conf"
+        dest: /etc/rsyslog.d/10-hsp-mgmt-tls.conf
+        remote_src: true
+        mode: "0640"
+
+    - name: Compile and install SELinux hsp_mgmt module
+      ansible.builtin.shell: |
+        checkmodule -M -m -o /tmp/hsp_mgmt.mod "{{ hsp_root }}/policy/selinux/hsp_mgmt.te" && \
+        semodule_package -o /tmp/hsp_mgmt.pp -m /tmp/hsp_mgmt.mod && \
+        semodule -i /tmp/hsp_mgmt.pp && \
+        rm -f /tmp/hsp_mgmt.mod /tmp/hsp_mgmt.pp
+      changed_when: true
+
+    - name: Allow SELinux rsyslog port 6514/tcp
+      ansible.builtin.command: semanage port -a -t syslogd_port_t -p tcp 6514
+      changed_when: false
+      failed_when: false
+
+    - name: Restart rsyslog collector
+      ansible.builtin.systemd:
+        name: rsyslog
+        enabled: true
+        state: restarted
+
+    - name: Run hsp-ctl 5-second Role C smoke check
+      ansible.builtin.command: /usr/local/bin/hsp-ctl --role mgmt --output /var/lib/hsp/evidence/latest-smoke.json
       changed_when: false

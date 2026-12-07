@@ -1,0 +1,30 @@
+#!/usr/sbin/nft -f
+# Hardened Server Platform (HSP) — Role E: Validating DNSSEC Resolver (hsp-dns)
+# Exposure: DNS (53 TCP/UDP) from internal campus VLANs ONLY (blocks open-resolver amplification); SSH from Mgmt Net only
+
+flush ruleset
+
+define MGMT_NET = { 10.20.0.0/24, 192.168.56.0/24, 192.168.100.0/24 }
+define INTERNAL_CAMPUS = { 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 }
+
+table inet hsp_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        ip protocol icmp icmp type { echo-request, destination-unreachable } limit rate 5/second accept
+
+        ip saddr $MGMT_NET tcp dport 22 ct state new limit rate 10/minute accept
+        ip saddr $INTERNAL_CAMPUS udp dport 53 ct state new accept
+        ip saddr $INTERNAL_CAMPUS tcp dport 53 ct state new accept
+
+        limit rate 5/minute log prefix "HSP_DNS_DROP_IN: " flags all
+        drop
+    }
+
+    chain forward { type filter hook forward priority 0; policy drop; }
+    chain output  { type filter hook output priority 0; policy accept; }
+}

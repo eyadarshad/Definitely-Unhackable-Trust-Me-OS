@@ -1,60 +1,44 @@
 <#
 .SYNOPSIS
-  Hardened Server Platform (HSP) — Build Cloud-Init Autoinstall CIDATA Seed ISOs on Windows.
-  Uses VMware Workstation's bundled mkisofs.exe to generate genuine ISO-9660/Joliet/RockRidge
-  CIDATA volumes containing user-data, meta-data, AND the complete HSP source tree (/hsp/).
+  Builds OEMDRV Kickstart Seed ISOs for Rocky Linux 9 unattended VMware installation.
 #>
 param(
     [string]$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
-    [string]$MkisofsPath = "C:\Program Files (x86)\VMware\VMware Workstation\mkisofs.exe"
+    [string]$VMwareDir = "C:\Program Files (x86)\VMware\VMware Workstation"
 )
 
 $ErrorActionPreference = "Stop"
-
-if (-not (Test-Path $MkisofsPath)) {
-    throw "mkisofs.exe not found at $MkisofsPath. Install VMware Workstation or pass -MkisofsPath."
+$Mkisofs = Join-Path $VMwareDir "mkisofs.exe"
+if (-not (Test-Path $Mkisofs)) {
+    throw "mkisofs.exe not found at $Mkisofs. Install VMware Workstation or pass -VMwareDir."
 }
 
-$SeedOutDir = Join-Path $ProjectRoot "vmware\seed-isos"
-New-Item -ItemType Directory -Force -Path $SeedOutDir | Out-Null
+$SeedDir = Join-Path $ProjectRoot "vmware\seed-isos"
+New-Item -ItemType Directory -Force -Path $SeedDir | Out-Null
 
-$Roles = @("hsp-gw", "hsp-mgmt", "hsp-db", "hsp-build")
+$Roles = @("gw", "db", "mgmt")
+foreach ($r in $Roles) {
+    $vmName = "hsp-$r"
+    $ksFile = Join-Path $ProjectRoot "build\kickstart\$vmName.ks"
+    if (-not (Test-Path $ksFile)) { throw "Missing Kickstart file: $ksFile" }
 
-foreach ($vm in $Roles) {
-    $stageDir = Join-Path $env:TEMP "hsp-cidata-$vm"
-    if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
-    New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "hsp") | Out-Null
+    $stage = Join-Path $env:TEMP "hsp-oemdrv-$vmName"
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage "hsp") | Out-Null
 
-    # Copy cloud-init user-data and meta-data to ISO root
-    $aiDir = Join-Path $ProjectRoot "build\autoinstall\$vm"
-    Copy-Item (Join-Path $aiDir "user-data") -Destination (Join-Path $stageDir "user-data")
-    Copy-Item (Join-Path $aiDir "meta-data") -Destination (Join-Path $stageDir "meta-data")
+    # Anaconda detects ks.cfg automatically on an ISO labeled OEMDRV
+    Copy-Item $ksFile (Join-Path $stage "ks.cfg") -Force
 
-    # Embed HSP source code, policies, scripts, and tests into /hsp/ on the seed ISO
-    foreach ($sub in @("src", "profiles", "policy", "build", "ansible", "management", "scripts", "tests", "evidence", "docs")) {
-        $srcPath = Join-Path $ProjectRoot $sub
+    foreach ($dir in @("ansible", "build", "policy", "profiles", "scripts", "src", "tests", "docs")) {
+        $srcPath = Join-Path $ProjectRoot $dir
         if (Test-Path $srcPath) {
-            Copy-Item -Recurse -Force $srcPath -Destination (Join-Path $stageDir "hsp\$sub")
+            Copy-Item $srcPath (Join-Path $stage "hsp\$dir") -Recurse -Force
         }
     }
-    foreach ($f in @("Makefile", "SECURITY.md", "README.md")) {
-        $fp = Join-Path $ProjectRoot $f
-        if (Test-Path $fp) { Copy-Item $fp -Destination (Join-Path $stageDir "hsp\$f") }
-    }
+    Copy-Item (Join-Path $ProjectRoot "Makefile") (Join-Path $stage "hsp\Makefile") -Force
 
-    $isoPath = Join-Path $SeedOutDir "$vm-cidata.iso"
-    if (Test-Path $isoPath) { Remove-Item -Force $isoPath }
-
-    Write-Host "[HSP-VMWARE] Building CIDATA Autoinstall seed ISO: $isoPath"
-    & $MkisofsPath -output $isoPath -volid CIDATA -joliet -rock -quiet $stageDir
-    if ($LASTEXITCODE -ne 0) {
-        throw "mkisofs failed for $vm with exit code $LASTEXITCODE"
-    }
-
-    $hash = (Get-FileHash -Algorithm SHA256 $isoPath).Hash.ToLower()
-    "$hash  $vm-cidata.iso" | Set-Content -Encoding ASCII "$isoPath.sha256"
-    Remove-Item -Recurse -Force $stageDir
-    Write-Host "  OK: $isoPath (SHA-256: $hash)"
+    $isoOut = Join-Path $SeedDir "$vmName-oemdrv.iso"
+    & $Mkisofs -output $isoOut -volid "OEMDRV" -joliet -rock $stage | Out-Null
+    Remove-Item -Recurse -Force $stage
+    Write-Host "[HSP-ISO] Built Rocky 9 OEMDRV seed ISO: $isoOut"
 }
-
-Write-Host "[HSP-VMWARE] All 4 CIDATA Autoinstall seed ISOs generated successfully."

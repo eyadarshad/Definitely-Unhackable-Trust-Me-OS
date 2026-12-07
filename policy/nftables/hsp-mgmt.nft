@@ -1,6 +1,6 @@
 #!/usr/sbin/nft -f
 # Hardened Server Platform (HSP) — Default-Deny nftables Policy
-# Role C: hsp-mgmt (Management Bastion, Collector, Backup Target, Advisory AI)
+# Role C: hsp-mgmt (Management Bastion, mTLS rsyslog, Wazuh Manager, Backup Target)
 # Exposure: Management Network ONLY (zero public ingress)
 
 flush ruleset
@@ -17,14 +17,14 @@ table inet hsp_filter {
 
         ip protocol icmp icmp type { echo-request, destination-unreachable } limit rate 5/second accept
 
-        # SSH from Management Network only
+        # SSH strictly from Management Network
         ip saddr $MGMT_NET tcp dport 22 ct state new limit rate 10/minute accept
 
-        # rsyslog TLS log aggregation (6514) & hsp-collect evidence ingest (9443) from managed hosts on Mgmt Net
-        ip saddr $MGMT_NET tcp dport { 6514, 9443 } ct state new accept
+        # rsyslog mutual-TLS log aggregation (6514) from managed hosts on Mgmt Net
+        ip saddr $MGMT_NET tcp dport 6514 ct state new accept
 
-        # Local read-only status viewer (8443) — bound to loopback / SSH tunnel or Mgmt Net
-        ip saddr $MGMT_NET tcp dport 8443 ct state new accept
+        # Wazuh Manager agent telemetry (1514) & enrollment (1515) strictly from Mgmt Net
+        ip saddr $MGMT_NET tcp dport { 1514, 1515 } ct state new accept
 
         limit rate 5/minute log prefix "HSP_MGMT_DROP_IN: " flags all
         drop

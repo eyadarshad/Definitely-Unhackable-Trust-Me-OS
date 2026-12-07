@@ -1,0 +1,47 @@
+---
+# Hardened Server Platform (HSP) — Extra Institutional Roles (Role D: IdP, Role E: DNS, Role F: Rootless App)
+
+- name: Deploy Role D — Identity Provider (Keycloak/OIDC container via rootless Podman)
+  when: effective_role == 'idp'
+  block:
+    - name: Install podman for Role D
+      ansible.builtin.dnf: { name: podman, state: present }
+    - name: Deploy Keycloak hardened env config
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/profiles/roles/role-idp/keycloak-hsp.conf"
+        dest: /etc/hsp/keycloak-hsp.conf
+        remote_src: true
+        mode: "0640"
+
+- name: Deploy Role E — Validating DNSSEC Resolver (Unbound)
+  when: effective_role == 'dns'
+  block:
+    - name: Install unbound
+      ansible.builtin.dnf: { name: unbound, state: present }
+    - name: Deploy hardened Unbound DNSSEC configuration
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/profiles/roles/role-dns/unbound-hsp.conf"
+        dest: /etc/unbound/conf.d/hsp-dns.conf
+        remote_src: true
+        mode: "0644"
+    - name: Validate Unbound configuration
+      ansible.builtin.command: unbound-checkconf
+      changed_when: false
+    - name: Enable and start unbound
+      ansible.builtin.systemd: { name: unbound, enabled: true, state: restarted }
+
+- name: Deploy Role F — Rootless Podman Quadlet Application Tier (hsp-app)
+  when: effective_role == 'app'
+  block:
+    - name: Install podman
+      ansible.builtin.dnf: { name: podman, state: present }
+    - name: Ensure /etc/containers/systemd exists
+      ansible.builtin.file: { path: /etc/containers/systemd, state: directory, mode: "0755" }
+    - name: Deploy hardened Quadlet unit
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/profiles/roles/role-app/hsp-app.container"
+        dest: /etc/containers/systemd/hsp-app.container
+        remote_src: true
+        mode: "0644"
+    - name: Reload systemd to materialize Quadlet unit
+      ansible.builtin.systemd: { daemon_reload: true }

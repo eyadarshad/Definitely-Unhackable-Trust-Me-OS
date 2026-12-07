@@ -1,0 +1,14 @@
+# Hardened Server Platform (HSP) — SELinux Custom Policy Module (Role B: PostgreSQL)
+# Narrowly scoped policy allowing postgresql_t to read /etc/hsp/tls certs labeled cert_t.
+
+module hsp_database 1.0.0;
+
+require {
+    type postgresql_t;
+    type cert_t;
+    class dir { getattr open read search };
+    class file { getattr open read };
+}
+
+allow postgresql_t cert_t:dir { getattr open read search };
+allow postgresql_t cert_t:file { getattr open read };

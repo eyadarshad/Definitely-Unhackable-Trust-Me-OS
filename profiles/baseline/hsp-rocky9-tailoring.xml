@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xccdf-1.2:Tailoring xmlns:xccdf-1.2="http://checklists.nist.gov/xccdf/1.2"
+                     id="xccdf_org.hsp_tailoring_rl9_baseline">
+  <xccdf-1.2:benchmark href="/usr/share/xml/scap/ssg/content/ssg-rl9-ds.xml"/>
+  <xccdf-1.2:version time="2026-12-07T00:00:00Z">1.0</xccdf-1.2:version>
+  <xccdf-1.2:Profile id="xccdf_org.hsp_profile_rl9_baseline_v1"
+                     extends="xccdf_org.ssgproject.content_profile_cis_server_l1">
+    <xccdf-1.2:title xml:lang="en-US">Hardened Server Platform (HSP) Rocky Linux 9 Baseline v1.0</xccdf-1.2:title>
+    <xccdf-1.2:description xml:lang="en-US">
+      Tailored from CIS Rocky Linux 9 Server Level 1 (ComplianceAsCode ssg-rl9-ds.xml).
+      Enforces SELinux, auditd, AIDE, SSH key-only access, logged sudo, and default-deny nftables.
+      Any site-specific deviations must be documented in /etc/hsp/exceptions.json with owner and expiry.
+    </xccdf-1.2:description>
+
+    <!-- Enforce SELinux targeted policy and runtime enforcing -->
+    <xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_selinux_state" selected="true"/>
+    <xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_selinux_policytype" selected="true"/>
+
+    <!-- Enforce SSH key-only and root login disabled -->
+    <xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_sshd_disable_root_login" selected="true"/>
+    <xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_sshd_disable_empty_passwords" selected="true"/>
+
+    <!-- Enforce auditd, AIDE file integrity, and rsyslog off-host forwarding -->
+    <xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_service_auditd_enabled" selected="true"/>
+    <xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_package_aide_installed" selected="true"/>
+    <xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_service_rsyslog_enabled" selected="true"/>
+  </xccdf-1.2:Profile>
+</xccdf-1.2:Tailoring>

@@ -1,0 +1,26 @@
+# Hardened Server Platform (HSP) — Role F (hsp-app) Rootless Podman Quadlet Unit
+# Installed to: /etc/containers/systemd/hsp-app.container (systemd-generated rootless unit)
+# No root Docker daemon; read-only rootfs, dropped capabilities, cgroup v2 resource limits.
+
+[Unit]
+Description=HSP Hardened Rootless Application Workload (Role F)
+After=network-online.target
+
+[Container]
+Image=docker.io/library/python:3.12-slim
+PublishPort=10.30.0.15:8080:8080
+ReadOnly=true
+DropCapability=ALL
+SecurityLabelDisable=false
+NoNewPrivileges=true
+Tmpfs=/tmp:rw,noexec,nosuid,size=64m
+Exec=python3 -m http.server 8080 --bind 0.0.0.0
+
+[Service]
+Restart=always
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

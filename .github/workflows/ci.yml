@@ -1,0 +1,58 @@
+name: HSP Commercial CI (Rocky Linux 9)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  static-and-c-smoke-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build and lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc make binutils shellcheck ansible
+
+      - name: Run repository structure, XML/JSON schema & policy verification
+        run: python3 tests/verify_project.py
+
+      - name: Build hsp-ctl smoke check & run ASan/UBSan + ELF hardening gates
+        run: |
+          make test
+          make asan
+
+      - name: Lint all Phase 1-4 shell scripts with ShellCheck
+        run: shellcheck -S warning scripts/*.sh build/sbom/*.sh build/rpm/*.sh build/packer/*.sh build/bootc/*.sh tests/integration/*.sh profiles/roles/role-gw/*.sh
+
+      - name: Validate Ansible playbook syntax
+        run: |
+          cd ansible
+          ansible-playbook -i inventory/hosts.ini --syntax-check playbooks/site.yml
+          ansible-playbook -i inventory/hosts.ini --syntax-check playbooks/update-ring.yml
+
+  ui-portal-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install UI dependencies & typecheck/build
+        run: |
+          cd ui
+          npm install
+          npm run build

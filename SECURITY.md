@@ -4,20 +4,20 @@
 
 | Release Line | Base OS | Status | Security Support |
 |---|---|---|---|
-| `1.0.x` (HSP Baseline 1.0) | Ubuntu Server 24.04 LTS (x86_64) | Engineering / Pilot Release | Maintained by HSP team (business-hours triage) |
-| Upstream Ubuntu 24.04 LTS | Canonical LTS | Upstream OS lifecycle | Controlled by Canonical (not an HSP vendor guarantee) |
+| `1.0.x` (HSP Baseline 1.0) | Rocky Linux 9 / AlmaLinux 9 (`x86-64-v2`) | Phase 1 Commercial Engineering Candidate | Maintained by HSP team (business-hours triage PKT / UTC+5) |
+| Upstream Rocky Linux 9 | Rocky Enterprise Software Foundation | Upstream OS lifecycle | Controlled by upstream (not an HSP vendor guarantee) |
 
-> **Honest Assurance Statement:** HSP reports *measured hardening against HSP Baseline 1.0 (tested against and mapped to selected controls from CIS Ubuntu Linux 24.04 LTS Benchmark and NIST SP 800-53)*. HSP does **not** claim FIPS 140-3 validation, formal CIS/ISO 27001 certification, SLSA certification, or immunity from compromise.
+> **Honest Assurance Statement:** HSP reports *measured hardening against HSP Baseline 1.0*, assessed via **OpenSCAP** (`ssg-rl9-ds.xml`) mapped to CIS Rocky Linux 9 and NIST SP 800-53. HSP does **not** claim FIPS 140-3 validation, formal CIS/ISO 27001 certification, SLSA certification, or immunity from compromise.
 
 ## Reporting a Vulnerability
 
-Please report suspected vulnerabilities in HSP C binaries, AppArmor profiles, nftables policies, Autoinstall scripts, or packaging responsibly:
+Please report suspected vulnerabilities in HSP Ansible roles, Kickstart/Packer templates, SELinux modules, `nftables` policies, or `hsp-ctl` smoke-check code responsibly:
 
 - **Security Contact:** `security@hsp-project.local` (replace with verified organization domain before public GA)
 - **Expected Acknowledgment:** Within 2 business days
 - **Triage & Remediation Targets:**
-  - **S1 Critical** (remote code execution, privilege escalation, auth bypass): Triage within 24 hours; target patch advisory once verified through CI/Pilot gates.
-  - **S2 High** (AppArmor bypass, firewall policy leak, memory safety flaw in C tooling): Triage within 48 hours.
+  - **S1 Critical** (remote code execution, privilege escalation, auth bypass): Triage within 24 hours; patch advisory once verified through CI/Pilot gates.
+  - **S2 High** (SELinux bypass, firewall policy leak, memory safety flaw in `hsp-ctl`): Triage within 48 hours.
   - **S3 Medium / Low:** Evaluated for next scheduled maintenance release.
 
 ## Coordinated Disclosure & Authorized Testing
@@ -30,7 +30,6 @@ Please report suspected vulnerabilities in HSP C binaries, AppArmor profiles, nf
 
 No release may be promoted to `stable` if:
 - Any unresolved S1 Critical security finding exists;
-- Any mandatory `hsp-ctl` baseline control fails without an authorized, expiring exception;
-- Any ASan/UBSan or Valgrind memory error occurs in `hsp-ctl`, `hsp-watch`, `hsp-collect`, or `hsp-ai-bridge`;
-- GPG signature verification or SPDX SBOM generation fails;
+- OpenSCAP baseline scan contains unaccepted mandatory failures without an authorized, expiring exception;
+- Any ASan/UBSan memory error occurs in `hsp-ctl`;
 - Clean-VM installation or clean-VM backup restore fails.

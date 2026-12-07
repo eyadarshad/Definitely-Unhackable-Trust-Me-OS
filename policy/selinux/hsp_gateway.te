@@ -1,0 +1,25 @@
+# Hardened Server Platform (HSP) — SELinux Custom Policy Module (Role A: Web Gateway)
+# Narrowly scoped policy allowing Nginx (httpd_t) to read /etc/hsp/tls and proxy to 127.0.0.1:8080.
+# Compile & install on Rocky Linux 9:
+#   checkmodule -M -m -o hsp_gateway.mod hsp_gateway.te
+#   semodule_package -o hsp_gateway.pp -m hsp_gateway.mod
+#   semodule -i hsp_gateway.pp
+
+module hsp_gateway 1.0.0;
+
+require {
+    type httpd_t;
+    type cert_t;
+    type http_port_t;
+    type unreserved_port_t;
+    class file { getattr open read };
+    class dir { getattr open read search };
+    class tcp_socket name_connect;
+}
+
+# Allow Nginx to read HSP TLS certs labeled cert_t (applied via semanage fcontext on /etc/hsp/tls)
+allow httpd_t cert_t:dir { getattr open read search };
+allow httpd_t cert_t:file { getattr open read };
+
+# Allow Nginx reverse proxy to loopback application backend (127.0.0.1:8080)
+allow httpd_t http_port_t:tcp_socket name_connect;

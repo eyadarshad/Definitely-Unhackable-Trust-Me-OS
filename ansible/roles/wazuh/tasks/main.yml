@@ -1,0 +1,79 @@
+---
+# Hardened Server Platform (HSP) — Wazuh FIM/SIEM & Optional ClamAV/YARA Tasks (Rocky Linux 9)
+
+- name: Configure official Wazuh 4.x EL9 repository
+  ansible.builtin.yum_repository:
+    name: wazuh
+    description: Wazuh EL9 Repository
+    baseurl: https://packages.wazuh.com/4.x/yum/
+    gpgcheck: true
+    gpgkey: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+    enabled: true
+  when: hsp_enable_wazuh | default(true) | bool
+
+- name: Install Wazuh Manager on Management Bastion (hsp-mgmt)
+  ansible.builtin.dnf:
+    name: wazuh-manager
+    state: present
+  when:
+    - hsp_enable_wazuh | default(true) | bool
+    - effective_role == 'mgmt'
+
+- name: Enable and start Wazuh Manager on hsp-mgmt
+  ansible.builtin.systemd:
+    name: wazuh-manager
+    enabled: true
+    state: started
+  when:
+    - hsp_enable_wazuh | default(true) | bool
+    - effective_role == 'mgmt'
+
+- name: Install Wazuh Agent on managed hosts (hsp-gw, hsp-db)
+  ansible.builtin.dnf:
+    name: wazuh-agent
+    state: present
+  environment:
+    WAZUH_MANAGER: "{{ hsp_mgmt_ip | default('10.20.0.10') }}"
+  when:
+    - hsp_enable_wazuh | default(true) | bool
+    - effective_role in ['gw', 'db']
+
+- name: Deploy HSP real-time FIM and auditd configuration to Wazuh Agent
+  ansible.builtin.copy:
+    src: "{{ hsp_root }}/profiles/roles/role-mgmt/wazuh-hsp-agent.conf"
+    dest: /var/ossec/etc/ossec.conf
+    remote_src: true
+    owner: root
+    group: wazuh
+    mode: "0640"
+  when:
+    - hsp_enable_wazuh | default(true) | bool
+    - effective_role in ['gw', 'db']
+  notify: Restart wazuh-agent
+
+- name: Enable and start Wazuh Agent on managed hosts
+  ansible.builtin.systemd:
+    name: wazuh-agent
+    enabled: true
+    state: started
+  when:
+    - hsp_enable_wazuh | default(true) | bool
+    - effective_role in ['gw', 'db']
+
+- name: Install optional ClamAV & YARA malware scanner (when hsp_enable_clamav=true)
+  ansible.builtin.dnf:
+    name:
+      - clamav
+      - clamd
+      - clamav-update
+      - yara
+    state: present
+  when: hsp_enable_clamav | default(false) | bool
+
+- name: Deploy HSP YARA ruleset to /etc/hsp/yara/
+  ansible.builtin.copy:
+    src: "{{ hsp_root }}/policy/yara/hsp_webshells.yar"
+    dest: /etc/hsp/yara/hsp_webshells.yar
+    remote_src: true
+    mode: "0644"
+  when: hsp_enable_clamav | default(false) | bool

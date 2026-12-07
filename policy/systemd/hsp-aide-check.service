@@ -1,0 +1,10 @@
+[Unit]
+Description=Hardened Server Platform (HSP) Daily AIDE File Integrity Check
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'if /usr/sbin/aide --check; then logger -p authpriv.info -t hsp-aide "OK: AIDE integrity check passed"; else logger -p authpriv.crit -t hsp-aide "ALERT: AIDE detected filesystem integrity changes"; exit 1; fi'
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run HSP AIDE Integrity Check Daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

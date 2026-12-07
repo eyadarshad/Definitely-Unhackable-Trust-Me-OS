@@ -1,0 +1,29 @@
+#!/usr/sbin/nft -f
+# Hardened Server Platform (HSP) — Role F: Rootless Containerized Application Tier (hsp-app)
+# Exposure: App port 8080 from hsp-gw private VLAN ONLY; zero direct public ingress
+
+flush ruleset
+
+define MGMT_NET = { 10.20.0.0/24, 192.168.56.0/24, 192.168.100.0/24 }
+define GW_PRIVATE = { 10.30.0.11/32 }
+
+table inet hsp_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        ip protocol icmp icmp type { echo-request, destination-unreachable } limit rate 5/second accept
+
+        ip saddr $MGMT_NET tcp dport 22 ct state new limit rate 10/minute accept
+        ip saddr $GW_PRIVATE tcp dport 8080 ct state new accept
+
+        limit rate 5/minute log prefix "HSP_APP_DROP_IN: " flags all
+        drop
+    }
+
+    chain forward { type filter hook forward priority 0; policy drop; }
+    chain output  { type filter hook output priority 0; policy accept; }
+}
