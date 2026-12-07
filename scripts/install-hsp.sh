@@ -18,7 +18,7 @@ while [[ $# -gt 0 ]]; do
         --non-interactive) NON_INTERACTIVE=1; shift ;;
         --skip-dnf|--skip-apt) SKIP_DNF=1; shift ;;
         -h|--help)
-            echo "Usage: sudo $0 --role <gw|db|mgmt> [--non-interactive] [--skip-dnf]"
+            echo "Usage: sudo $0 --role <gw|db|mgmt|vault|idp|dns|app> [--non-interactive] [--skip-dnf]"
             exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 64 ;;
     esac
@@ -30,8 +30,8 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 case "$ROLE" in
-    gw|db|mgmt) ;;
-    *) echo "[HSP] ERROR: Invalid role '$ROLE'. Allowed: gw, db, mgmt" >&2; exit 64 ;;
+    gw|db|mgmt|vault|idp|dns|app) ;;
+    *) echo "[HSP] ERROR: Invalid role '$ROLE'. Allowed: gw, db, mgmt, vault, idp, dns, app" >&2; exit 64 ;;
 esac
 
 echo "========================================================================"

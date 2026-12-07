@@ -1,0 +1,11 @@
+[Unit]
+Description=Hardened Server Platform (HSP) Vault Hash-Chain Sealer & Heartbeat Watchdog
+After=rsyslog.service chronyd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/hsp/scripts/hsp-vault-sealer.py
+ExecStartPost=/usr/bin/python3 /opt/hsp/scripts/hsp-vault-watchdog.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

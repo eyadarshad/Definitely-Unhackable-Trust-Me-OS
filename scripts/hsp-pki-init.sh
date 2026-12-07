@@ -55,8 +55,12 @@ EOF
     echo "[HSP-PKI] Issued mTLS cert: $crt ($san)"
 }
 
-issue_cert "hsp-mgmt" "hsp-mgmt.hsp.local" "DNS:hsp-mgmt.hsp.local,IP:10.20.0.10"
-issue_cert "hsp-gw"   "hsp-gw.hsp.local"   "DNS:hsp-gw.hsp.local,IP:10.20.0.11,IP:10.30.0.11"
-issue_cert "hsp-db"   "hsp-db.hsp.local"   "DNS:hsp-db.hsp.local,IP:10.20.0.20,IP:10.30.0.20"
+issue_cert "hsp-mgmt"  "hsp-mgmt.hsp.local"  "DNS:hsp-mgmt.hsp.local,IP:10.20.0.10"
+issue_cert "hsp-vault" "hsp-vault.hsp.local" "DNS:hsp-vault.hsp.local,IP:10.20.0.18"
+issue_cert "hsp-gw"    "hsp-gw.hsp.local"    "DNS:hsp-gw.hsp.local,IP:10.20.0.11,IP:10.30.0.11"
+issue_cert "hsp-db"    "hsp-db.hsp.local"    "DNS:hsp-db.hsp.local,IP:10.20.0.20,IP:10.30.0.20"
+issue_cert "hsp-idp"   "hsp-idp.hsp.local"   "DNS:hsp-idp.hsp.local,IP:10.20.0.15,IP:10.30.0.15"
+issue_cert "hsp-dns"   "hsp-dns.hsp.local"   "DNS:hsp-dns.hsp.local,IP:10.20.0.12"
+issue_cert "hsp-app"   "hsp-app.hsp.local"   "DNS:hsp-app.hsp.local,IP:10.20.0.16,IP:10.30.0.16"
 
 echo "[HSP-PKI] Done. Distribute hsp-ca.crt + node cert/key to each host's /etc/hsp/tls/ and keep hsp-ca.key offline."

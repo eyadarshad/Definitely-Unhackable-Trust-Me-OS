@@ -41,7 +41,7 @@ Other roles: `--role db`, `--role mgmt`.
 | `ansible/` | Single authoritative Ansible playbook (`site.yml`), Wazuh/ClamAV/YARA tasks (`roles/wazuh/`), and update rings (`update-ring.yml`) |
 | `policy/` | SELinux modules (`hsp_gateway.te`, `hsp_database.te`, `hsp_mgmt.te`), per-role default-deny `nftables`, YARA rules, systemd units/AIDE timer |
 | `profiles/` | OpenSCAP tailoring XML (`hsp-rocky9-tailoring.xml`), CVE exceptions, sysctl, sshd, SSH MFA drop-in, sudo I/O logging, auditd, Wazuh FIM config, role configs |
-| `scripts/` | `install-hsp.sh`, `hsp-openscap-audit.sh`, `hsp-pki-init.sh`, `hsp-luks-enroll.sh`, `hsp-mfa-enroll.sh`, `hsp-backup.sh`, `hsp-restic-backup.sh`, `hsp-restore.sh`, `hsp-breakglass.sh`, `hsp-evidence-bundle.sh`, `hsp-release-sign.sh`, `hsp-e2e-lab-verify.sh`, `hsp-status.sh` |
+| `scripts/` | `install-hsp.sh`, `hsp-openscap-audit.sh`, `hsp-pki-init.sh`, `hsp-luks-enroll.sh`, `hsp-mfa-enroll.sh`, `hsp-backup.sh`, `hsp-restic-backup.sh`, `hsp-restore.sh`, `hsp-breakglass.sh`, `hsp-evidence-bundle.sh`, `hsp-heartbeat.py`, `hsp-vault-sealer.py`, `hsp-vault-watchdog.py`, `hsp-vault-custody.sh`, `hsp-incident.sh`, `hsp-release-sign.sh`, `hsp-e2e-lab-verify.sh`, `hsp-ga-readiness-check.sh`, `hsp-status.sh` |
 | `src/hsp-ctl` | 5-second post-deploy runtime smoke check (**NOT** compliance evidence; use OpenSCAP) |
 | `vmware/` | PowerShell scripts generating the 3-VM Rocky Linux 9 VMware lab + `OEMDRV` Kickstart ISOs |
 | `ui/` | Apple-inspired Liquid Glass + Framer Motion (`motion/react`) read-only evidence & topology portal (`scripts/hsp-portal-server.py`) |
@@ -54,6 +54,7 @@ Other roles: `--role db`, `--role mgmt`.
 | A – Web Gateway | `hsp-gw` | `10.20.0.11` | `10.30.0.11` | Public TCP 80/443; SSH from Mgmt Net only |
 | B – Database | `hsp-db` | `10.20.0.20` | `10.30.0.20` | PostgreSQL TLS 5432 from `10.30.0.0/24` only; zero public NIC |
 | C – Management | `hsp-mgmt` | `10.20.0.10` | — | Mgmt Net only: SSH bastion (MFA), mTLS `rsyslog` (6514), Wazuh Manager (1514/1515), encrypted backups |
+| V – Vault | `hsp-vault` | `10.20.0.18` | — | Ingest-only mTLS 6514 Flight Recorder; SSH disabled; append-only hash-chained ledger + RFC 3161 |
 | D – Identity (Opt) | `hsp-idp` | `10.20.0.15` | `10.30.0.15` | Internal OIDC/LDAPS/Kerberos from campus & private VLANs only |
 | E – DNSSEC (Opt) | `hsp-dns` | `10.20.0.12` | — | Internal Unbound DNSSEC validating resolver (campus VLANs only) |
 | F – App Tier (Opt) | `hsp-app` | `10.20.0.16` | `10.30.0.16` | Rootless Podman Quadlet workload (`8080` from `hsp-gw` private VLAN only) |

@@ -1,0 +1,34 @@
+#!/usr/sbin/nft -f
+# Hardened Server Platform (HSP) — Default-Deny nftables Policy
+# Role V: hsp-vault (Dedicated Ingest-Only Forensic Flight Recorder Vault)
+# Exposure: mTLS 6514 ingest ONLY from internal HSP nodes; SSH (22) and all interactive ports DROPPED.
+
+flush ruleset
+
+define INTERNAL_NODES = { 10.20.0.0/24, 192.168.56.0/24, 192.168.100.0/24 }
+
+table inet hsp_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        ip protocol icmp icmp type { echo-request, destination-unreachable } limit rate 5/second accept
+
+        # Ingest-only mutual-TLS rsyslog (x509/name) from managed hosts
+        ip saddr $INTERNAL_NODES tcp dport 6514 ct state new accept
+
+        limit rate 5/minute log prefix "HSP_VAULT_DROP_IN: " flags all
+        drop
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}

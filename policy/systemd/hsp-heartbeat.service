@@ -1,0 +1,10 @@
+[Unit]
+Description=Hardened Server Platform (HSP) Signed Telemetry Heartbeat
+After=network-online.target rsyslog.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/hsp/scripts/hsp-heartbeat.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

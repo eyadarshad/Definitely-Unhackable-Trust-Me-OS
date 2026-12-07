@@ -1,0 +1,11 @@
+[Unit]
+Description=Emit Signed HSP Telemetry Heartbeat Every 30 Seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=2s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

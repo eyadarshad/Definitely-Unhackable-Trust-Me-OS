@@ -69,11 +69,26 @@ REQUIRED_FILES = [
     "policy/nftables/hsp-idp.nft",
     "policy/nftables/hsp-dns.nft",
     "policy/nftables/hsp-app.nft",
+    "policy/nftables/hsp-vault.nft",
+    "policy/selinux/hsp_vault.te",
     "policy/systemd/hsp-portal.service",
+    "policy/systemd/hsp-heartbeat.service",
+    "policy/systemd/hsp-heartbeat.timer",
+    "policy/systemd/hsp-vault-sealer.service",
+    "policy/systemd/hsp-vault-sealer.timer",
     "profiles/roles/role-idp/keycloak-hsp.conf",
     "profiles/roles/role-dns/unbound-hsp.conf",
     "profiles/roles/role-app/hsp-app.container",
+    "profiles/roles/role-vault/rsyslog-vault-tls.conf",
+    "build/kickstart/hsp-vault.ks",
+    "scripts/hsp-heartbeat.py",
+    "scripts/hsp-vault-custody.sh",
+    "scripts/hsp-vault-sealer.py",
+    "scripts/hsp-vault-watchdog.py",
+    "scripts/hsp-incident-freeze.py",
+    "scripts/hsp-incident.sh",
     "scripts/hsp-portal-server.py",
+    "tests/unit/test_flight_recorder.py",
     "ui/package.json",
     "ui/src/App.tsx",
     "ui/src/components/AnimatedBeamTopology.tsx",
@@ -131,6 +146,11 @@ XML_FILES = [
 PYTHON_FILES = [
     "profiles/roles/role-gw/hsp-backend.py",
     "scripts/hsp-portal-server.py",
+    "scripts/hsp-heartbeat.py",
+    "scripts/hsp-vault-sealer.py",
+    "scripts/hsp-vault-watchdog.py",
+    "scripts/hsp-incident-freeze.py",
+    "tests/unit/test_flight_recorder.py",
     "tests/verify_project.py",
 ]
 
@@ -169,7 +189,7 @@ def main():
         except SyntaxError as exc:
             errors.append(f"Python syntax error in {rel}: {exc}")
 
-    for ks_name in ("hsp-gw.ks", "hsp-db.ks", "hsp-mgmt.ks"):
+    for ks_name in ("hsp-gw.ks", "hsp-db.ks", "hsp-mgmt.ks", "hsp-vault.ks"):
         ks_txt = (ROOT / f"build/kickstart/{ks_name}").read_text(encoding="utf-8")
         for req in ("selinux --enforcing", "--luks-version=luks2", "openscap-scanner", "scap-security-guide"):
             if req not in ks_txt:
@@ -187,7 +207,7 @@ def main():
         if "anon" in txt.lower():
             errors.append(f"{rsf} contains insecure anon auth mode")
 
-    for role in ("gw", "mgmt", "db", "build", "idp", "dns", "app"):
+    for role in ("gw", "mgmt", "db", "build", "idp", "dns", "app", "vault"):
         nft = (ROOT / f"policy/nftables/hsp-{role}.nft").read_text(encoding="utf-8")
         if "policy drop;" not in nft:
             errors.append(f"nftables policy hsp-{role}.nft missing default-deny policy drop")

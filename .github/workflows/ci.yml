@@ -26,6 +26,9 @@ jobs:
       - name: Run repository structure, XML/JSON schema & policy verification
         run: python3 tests/verify_project.py
 
+      - name: Run Flight Recorder cryptographic hash-chain, heartbeat & tamper tests
+        run: python3 tests/unit/test_flight_recorder.py
+
       - name: Build hsp-ctl smoke check & run ASan/UBSan + ELF hardening gates
         run: |
           make test

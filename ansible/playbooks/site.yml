@@ -171,14 +171,33 @@
       changed_when: false
       failed_when: false
 
-    - name: Deploy mutual-TLS rsyslog forwarding on managed roles (gw, db)
+    - name: Deploy mutual-TLS rsyslog forwarding on managed roles to hsp-vault & hsp-mgmt
       ansible.builtin.copy:
         src: "{{ hsp_root }}/profiles/roles/role-mgmt/rsyslog-client-tls.conf"
         dest: /etc/rsyslog.d/90-hsp-forward-tls.conf
         remote_src: true
         mode: "0640"
-      when: effective_role in ['gw', 'db']
+      when: effective_role != 'vault'
       notify: Restart rsyslog
+
+    - name: Install and enable signed 30s telemetry heartbeat timer on managed nodes
+      ansible.builtin.copy:
+        src: "{{ hsp_root }}/policy/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        remote_src: true
+        mode: "0644"
+      loop:
+        - hsp-heartbeat.service
+        - hsp-heartbeat.timer
+      when: effective_role != 'vault'
+
+    - name: Enable hsp-heartbeat.timer on managed nodes
+      ansible.builtin.systemd:
+        name: hsp-heartbeat.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: effective_role != 'vault'
 
     - name: Enable core security services (sshd, auditd, nftables, rsyslog, chronyd)
       ansible.builtin.systemd:
@@ -460,4 +479,94 @@
 
         - name: Run hsp-ctl 5-second Role C smoke check
           ansible.builtin.command: /usr/local/bin/hsp-ctl --role mgmt --output /var/lib/hsp/evidence/latest-smoke.json
+          changed_when: false
+
+- name: Deploy Role V — Ingest-Only Forensic Flight Recorder Vault (hsp-vault)
+  hosts: hsp_vault,localhost
+  become: true
+  vars:
+    effective_role: "{{ hsp_role | default('gw') }}"
+    hsp_root: "{{ hsp_repo_root | default('/opt/hsp') }}"
+  tasks:
+    - name: Role V tasks (when effective_role == vault)
+      when: effective_role == 'vault'
+      block:
+        - name: Ensure vault directories exist with strict custody permissions
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "{{ item.mode }}"
+          loop:
+            - { path: /etc/hsp-vault/keys, mode: "0700" }
+            - { path: /var/log/hsp-vault/ingest, mode: "0750" }
+            - { path: /var/lib/hsp-vault/chain, mode: "0700" }
+            - { path: /var/lib/hsp-vault/exports, mode: "0700" }
+
+        - name: Generate online ECDSA P-256 vault signing keypair if absent
+          ansible.builtin.shell: |
+            openssl ecparam -name prime256v1 -genkey -noout -out /etc/hsp-vault/keys/vault-online-signing.key && \
+            chmod 0600 /etc/hsp-vault/keys/vault-online-signing.key && \
+            openssl ec -in /etc/hsp-vault/keys/vault-online-signing.key -pubout -out /etc/hsp-vault/keys/vault-online-signing.pub && \
+            chmod 0644 /etc/hsp-vault/keys/vault-online-signing.pub
+          args:
+            creates: /etc/hsp-vault/keys/vault-online-signing.key
+
+        - name: Deploy vault mutual-TLS ingest rsyslog config
+          ansible.builtin.copy:
+            src: "{{ hsp_root }}/profiles/roles/role-vault/rsyslog-vault-tls.conf"
+            dest: /etc/rsyslog.d/10-hsp-vault-tls.conf
+            remote_src: true
+            mode: "0640"
+
+        - name: Compile and install SELinux hsp_vault module
+          ansible.builtin.shell: |
+            checkmodule -M -m -o /tmp/hsp_vault.mod "{{ hsp_root }}/policy/selinux/hsp_vault.te" && \
+            semodule_package -o /tmp/hsp_vault.pp -m /tmp/hsp_vault.mod && \
+            semodule -i /tmp/hsp_vault.pp && \
+            rm -f /tmp/hsp_vault.mod /tmp/hsp_vault.pp
+          changed_when: true
+
+        - name: Allow SELinux rsyslog port 6514/tcp
+          ansible.builtin.command: semanage port -a -t syslogd_port_t -p tcp 6514
+          changed_when: false
+          failed_when: false
+
+        - name: Disable sshd on ingest-only hsp-vault (console break-glass only)
+          ansible.builtin.systemd:
+            name: sshd
+            enabled: false
+            state: stopped
+            masked: true
+          failed_when: false
+
+        - name: Install hsp-vault-sealer systemd service & 60s timer
+          ansible.builtin.copy:
+            src: "{{ hsp_root }}/policy/systemd/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            remote_src: true
+            mode: "0644"
+          loop:
+            - hsp-vault-sealer.service
+            - hsp-vault-sealer.timer
+
+        - name: Link /usr/local/bin/hsp-incident CLI
+          ansible.builtin.file:
+            src: "{{ hsp_root }}/scripts/hsp-incident.sh"
+            dest: /usr/local/bin/hsp-incident
+            state: link
+
+        - name: Enable and start rsyslog and hsp-vault-sealer.timer
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+            enabled: true
+            state: restarted
+            daemon_reload: true
+          loop:
+            - rsyslog
+            - hsp-vault-sealer.timer
+
+        - name: Run hsp-ctl 5-second Role V smoke check
+          ansible.builtin.command: /usr/local/bin/hsp-ctl --role vault --output /var/lib/hsp/evidence/latest-smoke.json
           changed_when: false

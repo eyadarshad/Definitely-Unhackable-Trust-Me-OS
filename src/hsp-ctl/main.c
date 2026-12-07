@@ -495,6 +495,10 @@ static size_t collect_listening_ports(listen_port_t *ports, size_t max_ports) {
 }
 
 static bool port_allowed_for_role(const char *role, listen_port_t lp) {
+    if (strcmp(role, "vault") == 0) {
+        /* Ingest-only forensic vault: mTLS 6514 only, NO SSH (22) */
+        return (lp.port == 6514);
+    }
     if (lp.port == 22 || (lp.port == 53 && lp.is_loopback)) return true;
     if (strcmp(role, "gw") == 0) {
         if (lp.port == 80 || lp.port == 443) return true;
@@ -634,6 +638,16 @@ static void check_audit_and_role_services(const char *role) {
                      rsyslog_tls ? "10-hsp-mgmt-tls.conf present" : "Missing 10-hsp-mgmt-tls.conf",
                      "x509/name mutual TLS on port 6514",
                      "Deploy profiles/roles/role-mgmt/rsyslog-mgmt-tls.conf and restart rsyslog.");
+    } else if (strcmp(role, "vault") == 0) {
+        bool vault_tls = (access("/etc/rsyslog.d/10-hsp-vault-tls.conf", R_OK) == 0);
+        record_check("HSP-ROLE-VAULT-001", "Role V (Forensic Vault)", "rsyslog vault mTLS ingest configured",
+                     "HIGH", "HSP-VAULT-01", true,
+                     vault_tls ? STATUS_PASS : STATUS_FAIL,
+                     vault_tls ? "10-hsp-vault-tls.conf present" : "Missing 10-hsp-vault-tls.conf",
+                     "Ingest-only x509/name mutual TLS on port 6514",
+                     "Deploy profiles/roles/role-vault/rsyslog-vault-tls.conf and restart rsyslog.");
+        check_service_active("HSP-ROLE-VAULT-002", "Role V (Forensic Vault)", "Vault hash-chain sealer timer active",
+                             "hsp-vault-sealer.timer", "HSP-VAULT-02", true);
     }
 }
 
@@ -764,10 +778,10 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(role, "gw") != 0 && strcmp(role, "db") != 0 &&
-        strcmp(role, "mgmt") != 0 && strcmp(role, "build") != 0 &&
-        strcmp(role, "idp") != 0 && strcmp(role, "dns") != 0 &&
-        strcmp(role, "app") != 0) {
-        fprintf(stderr, "Invalid role '%s'. Allowed: gw, db, mgmt, build, idp, dns, app\n", role);
+        strcmp(role, "mgmt") != 0 && strcmp(role, "vault") != 0 &&
+        strcmp(role, "build") != 0 && strcmp(role, "idp") != 0 &&
+        strcmp(role, "dns") != 0 && strcmp(role, "app") != 0) {
+        fprintf(stderr, "Invalid role '%s'. Allowed: gw, db, mgmt, vault, build, idp, dns, app\n", role);
         return HSP_EXIT_USAGE_ERROR;
     }
 
