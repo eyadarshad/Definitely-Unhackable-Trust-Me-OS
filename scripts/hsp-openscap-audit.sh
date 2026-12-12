@@ -104,6 +104,8 @@ summary = {
     "baseline_stock": baseline,
 }
 Path(sum_path).write_text(json.dumps(summary, indent=2), encoding="utf-8")
+latest_alias = Path(sum_path).with_name("latest-oscap-summary.json")
+latest_alias.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
 lines = [
     "# HSP OpenSCAP Compliance Evidence Summary",

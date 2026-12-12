@@ -38,9 +38,10 @@ if ($DownloadRockyIso -and [string]::IsNullOrWhiteSpace($RockyIsoPath)) {
 & (Join-Path $PSScriptRoot "build-seed-isos.ps1") -ProjectRoot $ProjectRoot -VMwareDir $VMwareDir
 
 $VmSpecs = @(
-    @{ Name = "hsp-gw";   Display = "HSP - Role A Web Gateway (Rocky Linux 9)";       Vcpus = 2; MemMB = 2048; DiskGB = "32GB"; Nic0Type = "nat";      Nic1Type = "hostonly"; Nic2Type = "custom" },
-    @{ Name = "hsp-db";   Display = "HSP - Role B Private PostgreSQL (Rocky Linux 9)"; Vcpus = 2; MemMB = 2048; DiskGB = "32GB"; Nic0Type = "hostonly"; Nic1Type = "custom";   Nic2Type = "" },
-    @{ Name = "hsp-mgmt"; Display = "HSP - Role C Mgmt Bastion (Rocky Linux 9)";       Vcpus = 2; MemMB = 4096; DiskGB = "40GB"; Nic0Type = "hostonly"; Nic1Type = "nat";      Nic2Type = "" }
+    @{ Name = "hsp-gw";    Display = "HSP - Role A Web Gateway (Rocky Linux 9)";       Vcpus = 2; MemMB = 2048; DiskGB = "32GB"; Nic0Type = "nat";      Nic1Type = "hostonly"; Nic2Type = "custom" },
+    @{ Name = "hsp-db";    Display = "HSP - Role B Private PostgreSQL (Rocky Linux 9)"; Vcpus = 2; MemMB = 2048; DiskGB = "32GB"; Nic0Type = "hostonly"; Nic1Type = "custom";   Nic2Type = "" },
+    @{ Name = "hsp-mgmt";  Display = "HSP - Role C Mgmt Bastion (Rocky Linux 9)";       Vcpus = 2; MemMB = 4096; DiskGB = "40GB"; Nic0Type = "hostonly"; Nic1Type = "nat";      Nic2Type = "" },
+    @{ Name = "hsp-vault"; Display = "HSP - Role V Forensic Vault (Rocky Linux 9)";     Vcpus = 2; MemMB = 2048; DiskGB = "40GB"; Nic0Type = "hostonly"; Nic1Type = "";         Nic2Type = "" }
 )
 
 foreach ($spec in $VmSpecs) {

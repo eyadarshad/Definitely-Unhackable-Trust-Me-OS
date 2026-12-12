@@ -8,9 +8,17 @@
 -b 8192
 -f 1
 
-# 1. Process Execution Trail (Flight Recorder: captures full execve command & UID/AUID)
+# 1. Process Execution Trail (Flight Recorder: captures interactive sessions AND service/daemon RCE spawns)
 -a always,exit -F arch=b64 -S execve,execveat -F auid!=unset -k hsp_exec
 -a always,exit -F arch=b32 -S execve,execveat -F auid!=unset -k hsp_exec
+# Capture non-root service/web/DB daemon executions even when auid=unset (4294967295)
+-a always,exit -F arch=b64 -S execve,execveat -F auid=unset -F euid!=0 -k hsp_service_exec
+-a always,exit -F arch=b32 -S execve,execveat -F auid=unset -F euid!=0 -k hsp_service_exec
+# Capture high-risk root commands spawned from system daemons (auid=unset, euid=0)
+-w /usr/sbin/auditctl -p x -k hsp_tamper_exec
+-w /usr/sbin/setenforce -p x -k hsp_tamper_exec
+-w /usr/bin/systemctl -p x -k hsp_tamper_exec
+-w /usr/bin/rm -p x -k hsp_tamper_exec
 
 # 2. Identity & Authentication Files
 -w /etc/passwd -p wa -k hsp_identity

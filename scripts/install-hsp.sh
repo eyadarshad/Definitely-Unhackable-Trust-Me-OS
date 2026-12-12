@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Hardened Server Platform (HSP) — Rocky Linux 9 Ansible Bootstrap Installer
-# Single Source of Truth: Bootstraps ansible-core and delegates deployment to
-# ansible/playbooks/site.yml (zero drift between bash and Ansible).
-# Usage: sudo ./scripts/install-hsp.sh --role <gw|mgmt|db> [--non-interactive] [--skip-dnf]
+# Single Source of Truth: Bootstraps ansible-core, installs pre-staged cluster PKI
+# (avoiding per-node CA split-brain), and delegates deployment to site.yml.
+# Usage: sudo ./scripts/install-hsp.sh --role <gw|db|mgmt|vault|idp|dns|app> [--non-interactive] [--skip-dnf]
 # ==============================================================================
 set -euo pipefail
 
 ROLE="gw"
 NON_INTERACTIVE=0
 SKIP_DNF=0
+ALLOW_STANDALONE_PKI=0
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -17,8 +18,9 @@ while [[ $# -gt 0 ]]; do
         --role) ROLE="$2"; shift 2 ;;
         --non-interactive) NON_INTERACTIVE=1; shift ;;
         --skip-dnf|--skip-apt) SKIP_DNF=1; shift ;;
+        --standalone-lab-pki) ALLOW_STANDALONE_PKI=1; shift ;;
         -h|--help)
-            echo "Usage: sudo $0 --role <gw|db|mgmt|vault|idp|dns|app> [--non-interactive] [--skip-dnf]"
+            echo "Usage: sudo $0 --role <gw|db|mgmt|vault|idp|dns|app> [--non-interactive] [--skip-dnf] [--standalone-lab-pki]"
             exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 64 ;;
     esac
@@ -35,7 +37,7 @@ case "$ROLE" in
 esac
 
 echo "========================================================================"
-echo " Hardened Server Platform (HSP) v1.0.0-rc2 — Rocky Linux 9 Installer"
+echo " Hardened Server Platform (HSP) v1.0.0 — Rocky Linux 9 Installer"
 echo " Target Role: $ROLE | Source Root: $ROOT_DIR"
 echo "========================================================================"
 
@@ -60,16 +62,41 @@ if [[ "$ROOT_DIR" != "/opt/hsp" ]]; then
 fi
 chmod +x /opt/hsp/scripts/*.sh /opt/hsp/build/*/*.sh /opt/hsp/profiles/roles/role-gw/*.sh 2>/dev/null || true
 
-# Bootstrap internal lab/pilot PKI certs if customer certs were not pre-provisioned
-if [[ ! -f /etc/hsp/tls/hsp-ca.crt ]]; then
-    mkdir -p /etc/hsp/tls
-    bash "$ROOT_DIR/scripts/hsp-pki-init.sh" /etc/hsp/tls/pki
-    cp -f /etc/hsp/tls/pki/hsp-ca.crt /etc/hsp/tls/hsp-ca.crt
-    if [[ -f "/etc/hsp/tls/pki/hsp-${ROLE}.crt" ]]; then
-        cp -f "/etc/hsp/tls/pki/hsp-${ROLE}.crt" "/etc/hsp/tls/hsp-${ROLE}.crt"
-        cp -f "/etc/hsp/tls/pki/hsp-${ROLE}.key" "/etc/hsp/tls/hsp-${ROLE}.key"
-        cp -f "/etc/hsp/tls/pki/hsp-${ROLE}.crt" /etc/hsp/tls/node.crt
-        cp -f "/etc/hsp/tls/pki/hsp-${ROLE}.key" /etc/hsp/tls/node.key
+mkdir -p /etc/hsp/tls /etc/hsp/keys
+chmod 0750 /etc/hsp/tls
+chmod 0700 /etc/hsp/keys
+
+# 1. Prefer pre-staged shared Cluster PKI bundle from OEMDRV / Packer / Ansible controller
+if [[ -d "/opt/hsp/pki-node/tls" && -f "/opt/hsp/pki-node/tls/hsp-ca.crt" ]]; then
+    echo "[HSP] Installing pre-staged shared Cluster PKI & heartbeat identity for hsp-${ROLE}..."
+    cp -f /opt/hsp/pki-node/tls/* /etc/hsp/tls/
+    chmod 0600 /etc/hsp/tls/*.key 2>/dev/null || true
+    if [[ -d "/opt/hsp/pki-node/keys" ]]; then
+        cp -f /opt/hsp/pki-node/keys/* /etc/hsp/keys/
+        chmod 0600 /etc/hsp/keys/*.key 2>/dev/null || true
+    fi
+    if [[ "$ROLE" == "vault" && -d "/opt/hsp/pki-node/host-keys" ]]; then
+        mkdir -p /etc/hsp-vault/host-keys
+        cp -f /opt/hsp/pki-node/host-keys/*.pub /etc/hsp-vault/host-keys/
+        chmod 0644 /etc/hsp-vault/host-keys/*.pub 2>/dev/null || true
+    fi
+elif [[ ! -f /etc/hsp/tls/hsp-ca.crt ]]; then
+    if [[ $ALLOW_STANDALONE_PKI -eq 1 || $NON_INTERACTIVE -eq 1 ]]; then
+        echo "[HSP] WARNING: No pre-staged /opt/hsp/pki-node bundle found; generating single-node standalone PKI."
+        echo "[HSP] WARNING: Multi-VM mTLS REQUIRES running hsp-pki-init.sh once on the controller (or step-ca) so all nodes share hsp-ca.crt!"
+        TMP_PKI=$(mktemp -d /tmp/hsp-local-pki.XXXXXX)
+        bash "$ROOT_DIR/scripts/hsp-pki-init.sh" "$TMP_PKI"
+        cp -f "$TMP_PKI/bundles/hsp-${ROLE}/tls/"* /etc/hsp/tls/
+        cp -f "$TMP_PKI/bundles/hsp-${ROLE}/keys/"* /etc/hsp/keys/
+        if [[ "$ROLE" == "vault" && -d "$TMP_PKI/bundles/hsp-vault/host-keys" ]]; then
+            mkdir -p /etc/hsp-vault/host-keys
+            cp -f "$TMP_PKI/bundles/hsp-vault/host-keys/"*.pub /etc/hsp-vault/host-keys/
+        fi
+        rm -rf "$TMP_PKI"
+    else
+        echo "[HSP] ERROR: Missing shared cluster PKI (/etc/hsp/tls/hsp-ca.crt or /opt/hsp/pki-node)." >&2
+        echo "[HSP] Run 'scripts/hsp-pki-init.sh' on the controller and stage bundles/hsp-${ROLE}, or pass --standalone-lab-pki for a single-VM test." >&2
+        exit 65
     fi
 fi
 

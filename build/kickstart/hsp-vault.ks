@@ -52,16 +52,11 @@ chrony
 %end
 
 %post --erroronfail --log=/root/ks-post.log
-mkdir -p /opt/hsp /etc/hsp/tls /etc/hsp-vault/keys /var/log/hsp-vault/ingest /var/lib/hsp-vault/chain /var/lib/hsp/evidence
+mkdir -p /opt/hsp /etc/hsp/tls /etc/hsp-vault/keys /etc/hsp-vault/host-keys /var/log/hsp-vault/ingest /var/lib/hsp-vault/chain /var/lib/hsp/evidence
 echo "vault" > /etc/hsp/role
 chmod 0750 /etc/hsp/tls /var/lib/hsp/evidence
+chmod 0755 /etc/hsp-vault/host-keys
 chmod 0700 /etc/hsp-vault /etc/hsp-vault/keys /var/lib/hsp-vault /var/lib/hsp-vault/chain
-
-LUKS_DEV=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1 || true)
-if [ -n "$LUKS_DEV" ] && [ -c /dev/tpmrm0 ]; then
-    echo "HSP-BUILD-TMP-ROTATE-ME" | clevis luks bind -f -k - -d "$LUKS_DEV" tpm2 '{"pcr_bank":"sha256","pcr_ids":"7"}' || true
-    dracut -fv --regenerate-all || true
-fi
 
 OEM_DEV=$(blkid -L OEMDRV || blkid -L CIDATA || true)
 if [ -n "$OEM_DEV" ]; then
@@ -70,7 +65,24 @@ if [ -n "$OEM_DEV" ]; then
     if [ -d /mnt/hspseed/hsp ]; then
         cp -a /mnt/hspseed/hsp/. /opt/hsp/
     fi
+    if [ -f /mnt/hspseed/allowed_custodians ]; then
+        install -m 0644 /mnt/hspseed/allowed_custodians /etc/hsp-vault/allowed_custodians
+    fi
     umount /mnt/hspseed || true
+fi
+
+# Force immediate password change on first physical console break-glass login
+chage -d 0 hspcustodian || true
+
+# Bind LUKS2 to TPM2 PCR7 and immediately PURGE the temporary build passphrase
+LUKS_DEV=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1 || true)
+if [ -n "$LUKS_DEV" ] && [ -c /dev/tpmrm0 ]; then
+    if printf '%s' "HSP-BUILD-TMP-ROTATE-ME" | clevis luks bind -f -k - -d "$LUKS_DEV" tpm2 '{"pcr_bank":"sha256","pcr_ids":"7"}'; then
+        if clevis luks list -d "$LUKS_DEV" | grep -q "tpm2"; then
+            printf '%s' "HSP-BUILD-TMP-ROTATE-ME" | cryptsetup luksRemoveKey "$LUKS_DEV" - || true
+        fi
+        dracut -fv --regenerate-all || true
+    fi
 fi
 
 if [ -x /opt/hsp/scripts/install-hsp.sh ]; then

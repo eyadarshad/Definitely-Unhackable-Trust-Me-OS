@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Hardened Server Platform (HSP) — Clean-VM Encrypted Restore & Verification Script (Rocky Linux 9)
+# Hardened Server Platform (HSP) — Clean-VM Authenticated Encrypted Restore & Verification Script
+# Supports both asymmetric 'age' (.tar.gz.age via HSP_BACKUP_AGE_IDENTITY) and
+# symmetric Encrypt-then-MAC (.tar.gz.enc + .hmac verified BEFORE decryption via HSP_BACKUP_KEY_FILE).
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "Usage: sudo HSP_BACKUP_KEY_FILE=/path/to/key $0 <path-to-archive.tar.gz.enc> [--verify-only]" >&2
+    echo "Usage: sudo HSP_BACKUP_AGE_IDENTITY=/path/to/age.key (or HSP_BACKUP_KEY_FILE=/path/to/key) $0 <archive> [--verify-only]" >&2
     exit 64
 fi
 
@@ -11,9 +13,10 @@ ARCHIVE_ENC="$1"
 VERIFY_ONLY=0
 [[ "${2:-}" == "--verify-only" ]] && VERIFY_ONLY=1
 KEY_FILE="${HSP_BACKUP_KEY_FILE:-}"
+AGE_IDENTITY="${HSP_BACKUP_AGE_IDENTITY:-}"
 
-if [[ -z "$KEY_FILE" || ! -f "$ARCHIVE_ENC" || ! -f "$KEY_FILE" ]]; then
-    echo "[HSP-RESTORE] ERROR: Archive ($ARCHIVE_ENC) or HSP_BACKUP_KEY_FILE ($KEY_FILE) missing." >&2
+if [[ ! -f "$ARCHIVE_ENC" ]]; then
+    echo "[HSP-RESTORE] ERROR: Archive ($ARCHIVE_ENC) not found." >&2
     exit 1
 fi
 
@@ -25,12 +28,37 @@ fi
 RESTORE_TMP=$(mktemp -d /tmp/hsp-restore.XXXXXX)
 trap 'rm -rf "$RESTORE_TMP"' EXIT
 
-echo "[HSP-RESTORE] Decrypting archive with AES-256-PBKDF2..."
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-    -in "$ARCHIVE_ENC" -out "$RESTORE_TMP/decrypted.tar.gz" -pass "file:$KEY_FILE"
+if [[ "$ARCHIVE_ENC" == *.age ]]; then
+    if [[ -z "$AGE_IDENTITY" || ! -f "$AGE_IDENTITY" ]]; then
+        echo "[HSP-RESTORE] ERROR: HSP_BACKUP_AGE_IDENTITY must point to the offline age private key." >&2
+        exit 1
+    fi
+    echo "[HSP-RESTORE] Decrypting AEAD age archive..."
+    age -d -i "$AGE_IDENTITY" -o "$RESTORE_TMP/decrypted.tar.gz" "$ARCHIVE_ENC"
+else
+    if [[ -z "$KEY_FILE" || ! -f "$KEY_FILE" ]]; then
+        echo "[HSP-RESTORE] ERROR: HSP_BACKUP_KEY_FILE ($KEY_FILE) missing." >&2
+        exit 1
+    fi
+    if [[ ! -f "${ARCHIVE_ENC}.hmac" ]]; then
+        echo "[HSP-RESTORE] ERROR: Missing detached HMAC tag (${ARCHIVE_ENC}.hmac) — refusing unauthenticated CBC decryption!" >&2
+        exit 2
+    fi
+    MAC_KEY=$(openssl dgst -sha256 -hmac "hsp-etm-mac-v1" "$KEY_FILE" | awk '{print $NF}')
+    ACTUAL_HMAC=$(openssl dgst -sha256 -hmac "$MAC_KEY" "$ARCHIVE_ENC" | awk '{print $NF}')
+    unset MAC_KEY
+    EXPECTED_HMAC=$(tr -d '[:space:]' < "${ARCHIVE_ENC}.hmac")
+    if [[ "$ACTUAL_HMAC" != "$EXPECTED_HMAC" ]]; then
+        echo "[HSP-RESTORE] FATAL: Ciphertext HMAC-SHA256 verification FAILED (tamper or wrong key)!" >&2
+        exit 2
+    fi
+    echo "[HSP-RESTORE] HMAC-SHA256 verified. Decrypting archive..."
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+        -in "$ARCHIVE_ENC" -out "$RESTORE_TMP/decrypted.tar.gz" -pass stdin < "$KEY_FILE"
+fi
 
 tar -tzf "$RESTORE_TMP/decrypted.tar.gz" >/dev/null
-echo "[HSP-RESTORE] Archive decryption & tarball integrity verified."
+echo "[HSP-RESTORE] Archive authentication, decryption & tarball integrity verified."
 
 if [[ $VERIFY_ONLY -eq 1 ]]; then
     echo "[HSP-RESTORE] --verify-only complete. Contents:"
@@ -52,7 +80,7 @@ if [[ -f "$RESTORE_TMP/data/postgresql-all.sql" ]] && command -v psql >/dev/null
 fi
 
 ROLE=$(cat /etc/hsp/role 2>/dev/null || echo gw)
-echo "[HSP-RESTORE] Running post-restore smoke check and OpenSCAP check..."
+echo "[HSP-RESTORE] Running post-restore smoke check..."
 if command -v hsp-ctl >/dev/null 2>&1; then
     hsp-ctl --role "$ROLE" --output /var/lib/hsp/evidence/post-restore-smoke.json || true
 fi

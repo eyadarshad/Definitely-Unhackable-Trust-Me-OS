@@ -1,0 +1,4 @@
+# Enforce LF line endings on all Linux scripts, configs, policies, Kickstarts, and C/Python source
+# so Windows checkouts copied onto OEMDRV Kickstart ISOs never fail with '^M: bad interpreter'.
+* text=auto eol=lf
+*.ps1 text eol=crlf

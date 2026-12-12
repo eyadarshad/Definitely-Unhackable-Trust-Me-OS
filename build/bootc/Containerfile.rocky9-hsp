@@ -1,18 +1,19 @@
-# Hardened Server Platform (HSP) v2.0 — Atomic Image-Based Rocky Linux 9 (`bootc`)
-# Enables cryptographic image updates and true atomic A/B rollbacks via `bootc upgrade` / `bootc rollback`.
-# Build: bash build/bootc/build-bootc.sh <gw|db|mgmt>
+# Hardened Server Platform (HSP) v2.0 — Atomic Image-Based Enterprise Linux 9 (`bootc`)
+# Uses a genuine kernel + ostree bootable base image (AlmaLinux 9 bootc / CentOS Stream 9 bootc / RLC 9 bootc)
+# and stores immutable vendor assets under /usr/share/hsp to pass `bootc container lint` cleanly.
+# Build: bash build/bootc/build-bootc.sh <gw|db|mgmt|vault>
 
-FROM quay.io/rockylinux/rocky:9
+ARG BASE_BOOTC_IMAGE=quay.io/almalinuxorg/almalinux-bootc:9
+FROM ${BASE_BOOTC_IMAGE}
 
 ARG HSP_ROLE=gw
 
-LABEL org.opencontainers.image.title="Hardened Server Platform (HSP) Atomic Image" \
-      org.opencontainers.image.description="Immutable Rocky Linux 9 bootc image with SELinux, OpenSCAP, nftables, and role hardening" \
+LABEL containers.bootc="1" \
+      org.opencontainers.image.title="Hardened Server Platform (HSP) Atomic bootc Image" \
+      org.opencontainers.image.description="Immutable Enterprise Linux 9 bootc OS with SELinux, OpenSCAP, nftables, and Flight Recorder" \
       hsp.role="${HSP_ROLE}"
 
-# Install base kernel/bootc runtime + HSP security toolchain
 RUN dnf install -y \
-        bootc \
         openssh-server \
         nftables \
         audit \
@@ -26,23 +27,33 @@ RUN dnf install -y \
         clevis \
         clevis-luks \
         tpm2-tools \
+        python3 \
         chrony \
     && dnf clean all
 
-COPY . /opt/hsp/
+COPY . /usr/share/hsp/
 
-# Compile hsp-ctl 5-second smoke check & apply baseline static configs
 RUN dnf install -y gcc make && \
-    make -C /opt/hsp all install && \
+    make -C /usr/share/hsp all install && \
     dnf remove -y gcc make && \
     dnf clean all && \
+    install -d -m 0755 /etc/hsp && \
+    install -d -m 0750 /etc/hsp/tls /etc/nftables && \
+    install -d -m 0700 /etc/hsp/keys && \
     echo "${HSP_ROLE}" > /etc/hsp/role && \
-    install -m 0644 /opt/hsp/profiles/baseline/sysctl-hsp.conf /etc/sysctl.d/99-hsp-hardening.conf && \
-    install -m 0600 /opt/hsp/profiles/baseline/sshd-hsp.conf /etc/ssh/sshd_config.d/99-hsp-hardening.conf && \
-    install -m 0440 /opt/hsp/profiles/baseline/sudoers-hsp /etc/sudoers.d/99-hsp-sudo && \
-    install -m 0640 /opt/hsp/profiles/baseline/audit-hsp.rules /etc/audit/rules.d/99-hsp.rules && \
-    install -m 0600 /opt/hsp/policy/nftables/hsp-${HSP_ROLE}.nft /etc/nftables/hsp.nft && \
+    install -m 0644 /usr/share/hsp/profiles/baseline/control-catalogue.json /etc/hsp/control-catalogue.json && \
+    install -m 0644 /usr/share/hsp/profiles/baseline/exceptions.json /etc/hsp/exceptions.json && \
+    install -m 0644 /usr/share/hsp/profiles/baseline/sysctl-hsp.conf /etc/sysctl.d/99-hsp-hardening.conf && \
+    install -m 0600 /usr/share/hsp/profiles/baseline/sshd-hsp.conf /etc/ssh/sshd_config.d/99-hsp-hardening.conf && \
+    install -m 0440 /usr/share/hsp/profiles/baseline/sudoers-hsp /etc/sudoers.d/99-hsp-sudo && \
+    install -m 0640 /usr/share/hsp/profiles/baseline/audit-hsp.rules /etc/audit/rules.d/99-hsp.rules && \
+    install -m 0600 /usr/share/hsp/policy/nftables/hsp-${HSP_ROLE}.nft /etc/nftables/hsp.nft && \
     echo 'include "/etc/nftables/hsp.nft"' > /etc/sysconfig/nftables.conf && \
-    systemctl enable sshd auditd nftables rsyslog chronyd
+    systemctl enable auditd nftables rsyslog chronyd && \
+    if [ "${HSP_ROLE}" = "vault" ]; then \
+        systemctl disable sshd && systemctl mask sshd; \
+    else \
+        systemctl enable sshd; \
+    fi
 
 RUN bootc container lint

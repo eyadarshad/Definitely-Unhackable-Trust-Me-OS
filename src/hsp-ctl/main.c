@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -46,6 +47,7 @@ typedef struct {
 typedef struct {
     uint16_t port;
     bool is_loopback;
+    bool is_wildcard;
 } listen_port_t;
 
 #define MAX_CHECKS 64
@@ -116,6 +118,33 @@ static bool extract_obj_bool(const char *obj, const char *key, bool *val) {
     return false;
 }
 
+/* Find matching '}' while respecting JSON string literals and escapes */
+static const char *find_json_obj_end(const char *obj_start) {
+    bool in_str = false;
+    int depth = 0;
+    for (const char *p = obj_start; *p != '\0'; ++p) {
+        if (in_str) {
+            if (*p == '\\' && p[1] != '\0') {
+                ++p;
+            } else if (*p == '\"') {
+                in_str = false;
+            }
+            continue;
+        }
+        if (*p == '\"') {
+            in_str = true;
+        } else if (*p == '{') {
+            depth++;
+        } else if (*p == '}') {
+            depth--;
+            if (depth == 0) {
+                return p;
+            }
+        }
+    }
+    return NULL;
+}
+
 /* Load only active, non-expired exceptions from exceptions.json */
 static void load_exceptions(const char *path) {
     if (!path || access(path, R_OK) != 0) {
@@ -141,7 +170,7 @@ static void load_exceptions(const char *path) {
     while (cursor && g_exception_count < MAX_EXCEPTIONS) {
         const char *obj_start = strchr(cursor, '{');
         if (!obj_start) break;
-        const char *obj_end = strchr(obj_start, '}');
+        const char *obj_end = find_json_obj_end(obj_start);
         if (!obj_end) break;
 
         size_t obj_len = (size_t)(obj_end - obj_start + 1);
@@ -440,12 +469,23 @@ static void check_ssh_and_sudo(void) {
 /* 7. Network (nftables) & Listening TCP Port + Bind Address Verification */
 static bool is_loopback_hex_ip(const char *hex_ip, bool is_v6) {
     if (!is_v6) {
-        /* Little-endian 127.0.0.1 == 0100007F (big-endian 7F000001) */
-        return (strcasecmp(hex_ip, "0100007F") == 0 || strcasecmp(hex_ip, "7F000001") == 0);
+        /* Full IPv4 127.0.0.0/8 block: little-endian ends in 7F (big-endian starts with 7F) */
+        size_t len = strlen(hex_ip);
+        if (len == 8) {
+            return (strncasecmp(hex_ip + 6, "7F", 2) == 0 || strncasecmp(hex_ip, "7F", 2) == 0);
+        }
+        return false;
     }
-    /* IPv6 ::1 in /proc/net/tcp6 */
+    /* IPv6 ::1 or ::ffff:127.0.0.1 in /proc/net/tcp6 */
     return (strcasecmp(hex_ip, "00000000000000000000000001000000") == 0 ||
             strcasecmp(hex_ip, "00000000000000000000000000000001") == 0);
+}
+
+static bool is_wildcard_hex_ip(const char *hex_ip, bool is_v6) {
+    if (!is_v6) {
+        return (strcmp(hex_ip, "00000000") == 0);
+    }
+    return (strcmp(hex_ip, "00000000000000000000000000000000") == 0);
 }
 
 static size_t collect_listening_ports(listen_port_t *ports, size_t max_ports) {
@@ -470,11 +510,14 @@ static size_t collect_listening_ports(listen_port_t *ports, size_t max_ports) {
                     if (colon) {
                         *colon = '\0';
                         bool lo = is_loopback_hex_ip(local_addr, f == 1);
+                        bool wc = is_wildcard_hex_ip(local_addr, f == 1);
                         unsigned long port = strtoul(colon + 1, NULL, 16);
                         if (port > 0 && port <= 65535) {
                             bool dup = false;
                             for (size_t i = 0; i < count; ++i) {
-                                if (ports[i].port == (uint16_t)port && ports[i].is_loopback == lo) {
+                                if (ports[i].port == (uint16_t)port &&
+                                    ports[i].is_loopback == lo &&
+                                    ports[i].is_wildcard == wc) {
                                     dup = true;
                                     break;
                                 }
@@ -482,6 +525,7 @@ static size_t collect_listening_ports(listen_port_t *ports, size_t max_ports) {
                             if (!dup) {
                                 ports[count].port = (uint16_t)port;
                                 ports[count].is_loopback = lo;
+                                ports[count].is_wildcard = wc;
                                 count++;
                             }
                         }
@@ -506,12 +550,13 @@ static bool port_allowed_for_role(const char *role, listen_port_t lp) {
         return false;
     }
     if (strcmp(role, "db") == 0) {
-        return (lp.port == 5432);
+        /* PostgreSQL 5432 MUST bind to private VLAN / loopback, never 0.0.0.0 or :: */
+        return (lp.port == 5432 && !lp.is_wildcard);
     }
     if (strcmp(role, "mgmt") == 0) {
-        /* 6514 mTLS rsyslog; 1514/1515 Wazuh manager; 9090 Cockpit optional loopback */
+        /* 6514 mTLS rsyslog; 1514/1515 Wazuh manager; 9443 read-only portal & 9090 Cockpit strictly on loopback */
         return (lp.port == 6514 || lp.port == 1514 || lp.port == 1515 ||
-                (lp.port == 9090 && lp.is_loopback));
+                ((lp.port == 9443 || lp.port == 9090) && lp.is_loopback));
     }
     if (strcmp(role, "build") == 0) {
         return (lp.port == 8081);
@@ -605,6 +650,27 @@ static void check_audit_and_role_services(const char *role) {
                  "/etc/audit/rules.d/99-hsp.rules installed",
                  "Install profiles/baseline/audit-hsp.rules and run augenrules --load.");
 
+    if (access("/sbin/auditctl", X_OK) == 0) {
+        char aud_st[512] = {0};
+        const char *const aud_argv[] = {"/sbin/auditctl", "-s", NULL};
+        int arc = hsp_exec_capture(aud_argv, aud_st, sizeof(aud_st));
+        if (arc == 0 && strstr(aud_st, "enabled ") != NULL) {
+            bool locked = (strstr(aud_st, "enabled 2") != NULL);
+            record_check("HSP-AUD-004", "Audit & Telemetry", "auditd kernel immutability lock (-e 2) active",
+                         "HIGH", "CIS-6.2.3.20", true,
+                         locked ? STATUS_PASS : STATUS_FAIL,
+                         locked ? "auditctl -s: enabled 2 (immutable)" : "auditd unlocked (enabled != 2)",
+                         "enabled 2",
+                         "Ensure -e 2 is at the end of /etc/audit/rules.d/99-hsp.rules and load via augenrules --load.");
+        } else {
+            record_check("HSP-AUD-004", "Audit & Telemetry", "auditd kernel immutability lock (-e 2) active",
+                         "HIGH", "CIS-6.2.3.20", false, STATUS_INFO,
+                         "auditctl netlink unavailable (unprivileged or container context)",
+                         "enabled 2",
+                         "Run hsp-ctl as root on booted Rocky Linux 9 host.");
+        }
+    }
+
     bool oscap_ready = (access("/usr/bin/oscap", X_OK) == 0 &&
                         access("/usr/share/xml/scap/ssg/content/ssg-rl9-ds.xml", R_OK) == 0);
     record_check("HSP-COMP-001", "Compliance", "OpenSCAP scanner & Rocky 9 ComplianceAsCode content present",
@@ -617,13 +683,14 @@ static void check_audit_and_role_services(const char *role) {
     if (strcmp(role, "gw") == 0) {
         check_service_active("HSP-ROLE-GW-001", "Role A (Web Gateway)", "Nginx TLS gateway active",
                              "nginx", "HSP-GW-01", true);
-        bool tls_conf = (access("/etc/nginx/conf.d/hsp-tls-hardening.conf", R_OK) == 0);
+        bool tls_conf = (access("/etc/nginx/conf.d/00-hsp-tls-hardening.conf", R_OK) == 0 ||
+                         access("/etc/nginx/conf.d/hsp-tls-hardening.conf", R_OK) == 0);
         record_check("HSP-ROLE-GW-002", "Role A (Web Gateway)", "Hardened TLS 1.2/1.3 Nginx config present",
                      "HIGH", "HSP-GW-02", true,
                      tls_conf ? STATUS_PASS : STATUS_FAIL,
-                     tls_conf ? "hsp-tls-hardening.conf deployed" : "Missing hsp-tls-hardening.conf",
+                     tls_conf ? "00-hsp-tls-hardening.conf deployed" : "Missing 00-hsp-tls-hardening.conf",
                      "TLSv1.2/TLSv1.3 hardened ciphers and security headers",
-                     "Deploy profiles/roles/role-gw/hsp-tls-hardening.conf and reload nginx.");
+                     "Deploy profiles/roles/role-gw/hsp-tls-hardening.conf to /etc/nginx/conf.d/00-hsp-tls-hardening.conf.");
     } else if (strcmp(role, "db") == 0) {
         check_service_active("HSP-ROLE-DB-001", "Role B (Database)", "PostgreSQL service active",
                              "postgresql", "HSP-DB-01", true);
@@ -744,7 +811,7 @@ static void print_usage(void) {
     fprintf(stderr,
             "Usage: hsp-ctl [OPTIONS]\n"
             "  5-second post-deploy runtime smoke check (NOT compliance evidence; use OpenSCAP).\n"
-            "  --role <gw|db|mgmt|build>   Server role to smoke-check (default: gw)\n"
+            "  --role <gw|db|mgmt|vault|build|idp|dns|app> Server role to smoke-check (default: gw)\n"
             "  --exceptions <path>         Path to formal expiring exception register JSON\n"
             "  --output <path>             Write JSON smoke-check report to file\n"
             "  --version                   Print version and exit\n"

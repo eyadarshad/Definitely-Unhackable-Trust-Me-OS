@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion, useScroll, useSpring, useTransform } from 'motion/react'
 import { Shield, Lock, Activity, HardDrive, ArrowDown, CheckCircle2, Sparkles } from 'lucide-react'
-import { SAMPLE_TELEMETRY, type TelemetryEvent } from './data/hspData'
+import { SAMPLE_OSCAP_RULES, SAMPLE_TELEMETRY, type OscapRule, type TelemetryEvent } from './data/hspData'
 import { LiquidGlassCard } from './components/ui/LiquidGlassCard'
 import { NumberTicker, ScrollParallaxColumn } from './components/ui/MotionPrimitives'
 import { AnimatedBeamTopology } from './components/AnimatedBeamTopology'
@@ -12,8 +12,11 @@ interface LiveStatus {
   hostname?: string
   role?: string
   selinux?: string
-  oscap_score?: number
-  telemetry?: TelemetryEvent[]
+  oscap_score?: number | null
+  stock_oscap_score?: number | null
+  oscap_scanned?: boolean
+  oscap_rules?: OscapRule[] | null
+  telemetry?: TelemetryEvent[] | null
   live?: boolean
 }
 
@@ -83,7 +86,9 @@ export function App() {
 
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#30D158]/15 px-2.5 py-1 text-[11px] font-semibold text-[#30D158]">
             <span className="h-1.5 w-1.5 rounded-full bg-[#30D158] animate-pulse" />
-            {status.live ? `Live (${status.hostname})` : 'Read-Only Portal'}
+            {status.live
+              ? `Live (${status.hostname} · SELinux ${status.selinux ?? 'Unverified'})`
+              : 'Reference Preview (Offline)'}
           </span>
         </motion.nav>
       </header>
@@ -133,8 +138,12 @@ export function App() {
             className="mx-auto mt-10 grid max-w-3xl grid-cols-2 gap-3.5 sm:grid-cols-4"
           >
             {[
-              { label: 'OpenSCAP Baseline', val: status.oscap_score ?? 94, suffix: '%' },
-              { label: 'Isolated Trust Roles', val: 6, suffix: '' },
+              {
+                label: status.live && status.oscap_score == null ? 'OpenSCAP (Pending Scan)' : 'OpenSCAP Baseline',
+                val: status.oscap_score ?? (status.live ? 0 : 94),
+                suffix: '%'
+              },
+              { label: 'Isolated Trust Roles', val: 7, suffix: '' },
               { label: 'Deploy-to-Evidence', val: 30, suffix: 'm' },
               { label: 'Upstream OS License', val: 0, suffix: '$' }
             ].map((m) => (
@@ -208,7 +217,11 @@ export function App() {
 
         {/* Interactive OpenSCAP Before/After Evidence Explorer */}
         <section id="openscap">
-          <OpenScapExplorer stockScore={41} hspScore={status.oscap_score ?? 94} />
+          <OpenScapExplorer
+            rules={status.oscap_rules && status.oscap_rules.length > 0 ? status.oscap_rules : SAMPLE_OSCAP_RULES}
+            stockScore={status.stock_oscap_score ?? 41}
+            hspScore={status.oscap_score ?? (status.live ? 0 : 94)}
+          />
         </section>
 
         {/* Packer v1.0 & Atomic bootc v2.0 */}

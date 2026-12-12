@@ -1,0 +1,22 @@
+# Hardened Server Platform (HSP) — SELinux Policy Module (Managed Nodes: Audit Log Shipping)
+# Grants syslogd_t (rsyslog imfile / Vector) strictly read-only access to /var/log/audit (auditd_log_t)
+# and /etc/hsp/tls (cert_t) so auditd -e 2 events stream off-host under SELinux Enforcing.
+# Also permits reading optional LAUREL JSONL output under /var/log/laurel (var_log_t).
+
+module hsp_audit_ship 1.0.0;
+
+require {
+    type syslogd_t;
+    type auditd_log_t;
+    type cert_t;
+    type var_log_t;
+    class dir { getattr open read search };
+    class file { getattr open read };
+}
+
+allow syslogd_t cert_t:dir { getattr open read search };
+allow syslogd_t cert_t:file { getattr open read };
+allow syslogd_t auditd_log_t:dir { getattr open read search };
+allow syslogd_t auditd_log_t:file { getattr open read };
+allow syslogd_t var_log_t:dir { getattr open read search };
+allow syslogd_t var_log_t:file { getattr open read };

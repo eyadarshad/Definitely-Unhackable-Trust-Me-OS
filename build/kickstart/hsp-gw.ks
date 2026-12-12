@@ -64,18 +64,12 @@ chrony
 
 %post --erroronfail --log=/root/ks-post.log
 # Harden permissions on boot/ssh & prepare HSP directories
-mkdir -p /opt/hsp /etc/hsp/tls /var/lib/hsp/evidence /var/log/sudo-io /var/backups/hsp
+mkdir -p /opt/hsp /etc/hsp/tls /etc/hsp/keys /var/lib/hsp/evidence /var/log/sudo-io /var/backups/hsp
 echo "gw" > /etc/hsp/role
 chmod 0750 /etc/hsp/tls /var/lib/hsp/evidence /var/log/sudo-io /var/backups/hsp
+chmod 0700 /etc/hsp/keys
 
-# Bind LUKS2 volume to TPM2 automatically if hardware/vTPM is available
-LUKS_DEV=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1 || true)
-if [ -n "$LUKS_DEV" ] && [ -c /dev/tpmrm0 ]; then
-    echo "HSP-BUILD-TMP-ROTATE-ME" | clevis luks bind -f -k - -d "$LUKS_DEV" tpm2 '{"pcr_bank":"sha256","pcr_ids":"7"}' || true
-    dracut -fv --regenerate-all || true
-fi
-
-# Inject OEMDRV/CIDATA payload if attached
+# Inject OEMDRV/CIDATA payload (including pre-staged shared cluster pki-node & authorized_keys if present)
 OEM_DEV=$(blkid -L OEMDRV || blkid -L CIDATA || true)
 if [ -n "$OEM_DEV" ]; then
     mkdir -p /mnt/hspseed
@@ -83,7 +77,23 @@ if [ -n "$OEM_DEV" ]; then
     if [ -d /mnt/hspseed/hsp ]; then
         cp -a /mnt/hspseed/hsp/. /opt/hsp/
     fi
+    if [ -f /mnt/hspseed/authorized_keys ]; then
+        install -d -m 0700 -o hspadmin -g hspadmin /home/hspadmin/.ssh
+        install -m 0600 -o hspadmin -g hspadmin /mnt/hspseed/authorized_keys /home/hspadmin/.ssh/authorized_keys
+        passwd -l hspadmin || true
+    fi
     umount /mnt/hspseed || true
+fi
+
+# Bind LUKS2 volume to TPM2 PCR7 and immediately PURGE the temporary build passphrase
+LUKS_DEV=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1 || true)
+if [ -n "$LUKS_DEV" ] && [ -c /dev/tpmrm0 ]; then
+    if printf '%s' "HSP-BUILD-TMP-ROTATE-ME" | clevis luks bind -f -k - -d "$LUKS_DEV" tpm2 '{"pcr_bank":"sha256","pcr_ids":"7"}'; then
+        if clevis luks list -d "$LUKS_DEV" | grep -q "tpm2"; then
+            printf '%s' "HSP-BUILD-TMP-ROTATE-ME" | cryptsetup luksRemoveKey "$LUKS_DEV" - || true
+        fi
+        dracut -fv --regenerate-all || true
+    fi
 fi
 
 if [ -x /opt/hsp/scripts/install-hsp.sh ]; then

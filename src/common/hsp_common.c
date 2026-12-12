@@ -176,6 +176,13 @@ int hsp_exec_capture(const char *const argv[], char *out_buf, size_t out_len) {
             total += (size_t)n;
         }
         out_buf[total] = '\0';
+        /* Drain remaining child stdout to avoid killing verbose commands (e.g. sshd -T / nft) with SIGPIPE */
+        char discard[512];
+        for (;;) {
+            ssize_t dn = read(pipefd[0], discard, sizeof(discard));
+            if (dn < 0 && errno == EINTR) continue;
+            if (dn <= 0) break;
+        }
         close(pipefd[0]);
     }
 

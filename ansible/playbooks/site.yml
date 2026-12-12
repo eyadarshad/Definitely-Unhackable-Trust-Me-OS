@@ -3,6 +3,61 @@
 # Single Source of Truth for both Packer/Kickstart builds and local/remote Ansible runs.
 # Enforces strict role separation: one server, one primary trust role.
 
+- name: Bootstrap & Distribute Shared Cluster PKI Across Multi-Node Inventory (Zero Split-Brain)
+  hosts: hsp_all
+  become: true
+  vars:
+    effective_role: "{{ hsp_role | default('gw') }}"
+    local_pki_dir: "{{ playbook_dir }}/../../.cluster-pki"
+  tasks:
+    - name: Generate unified Cluster CA & per-node identity bundles once on Ansible controller
+      ansible.builtin.command: "bash {{ playbook_dir }}/../../scripts/hsp-pki-init.sh {{ local_pki_dir }}"
+      delegate_to: localhost
+      become: false
+      run_once: true
+      args:
+        creates: "{{ local_pki_dir }}/hsp-ca.crt"
+      when: ansible_connection | default('ssh') != 'local'
+
+    - name: Ensure remote PKI & heartbeat key directories exist
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /etc/hsp/tls, mode: "0750" }
+        - { path: /etc/hsp/keys, mode: "0700" }
+      when: ansible_connection | default('ssh') != 'local'
+
+    - name: Push node-specific mTLS certs (hsp-ca.crt + node cert/key, NEVER hsp-ca.key)
+      ansible.builtin.copy:
+        src: "{{ local_pki_dir }}/bundles/hsp-{{ effective_role }}/tls/"
+        dest: /etc/hsp/tls/
+        owner: root
+        group: root
+        mode: preserve
+      when: ansible_connection | default('ssh') != 'local'
+
+    - name: Push dedicated per-host heartbeat signing keypair
+      ansible.builtin.copy:
+        src: "{{ local_pki_dir }}/bundles/hsp-{{ effective_role }}/keys/"
+        dest: /etc/hsp/keys/
+        owner: root
+        group: root
+        mode: preserve
+      when: ansible_connection | default('ssh') != 'local' and effective_role != 'vault'
+
+    - name: Push enrolled host heartbeat public keys to hsp-vault for sig_b64 verification
+      ansible.builtin.copy:
+        src: "{{ local_pki_dir }}/bundles/hsp-vault/host-keys/"
+        dest: /etc/hsp-vault/host-keys/
+        owner: root
+        group: root
+        mode: "0644"
+      when: ansible_connection | default('ssh') != 'local' and effective_role == 'vault'
+
 - name: Apply HSP Baseline Hardening (Rocky Linux 9 + SELinux + OpenSCAP)
   hosts: hsp_all,localhost
   become: true
@@ -54,10 +109,21 @@
       loop:
         - { path: /etc/hsp, mode: "0755" }
         - { path: /etc/hsp/tls, mode: "0750" }
+        - { path: /etc/hsp/keys, mode: "0700" }
         - { path: /etc/nftables, mode: "0750" }
         - { path: /var/lib/hsp/evidence, mode: "0750" }
         - { path: /var/log/sudo-io, mode: "0700" }
         - { path: /var/backups/hsp, mode: "0700" }
+
+    - name: Generate dedicated host heartbeat ECDSA keypair if not pre-staged
+      ansible.builtin.shell: |
+        openssl ecparam -name prime256v1 -genkey -noout -out /etc/hsp/keys/heartbeat-signing.key && \
+        chmod 0600 /etc/hsp/keys/heartbeat-signing.key && \
+        openssl ec -in /etc/hsp/keys/heartbeat-signing.key -pubout -out /etc/hsp/keys/heartbeat-signing.pub && \
+        chmod 0644 /etc/hsp/keys/heartbeat-signing.pub
+      args:
+        creates: /etc/hsp/keys/heartbeat-signing.key
+      when: effective_role != 'vault'
 
     - name: Record assigned HSP role
       ansible.builtin.copy:
@@ -171,6 +237,15 @@
       changed_when: false
       failed_when: false
 
+    - name: Compile and install SELinux hsp_audit_ship module (allows syslogd_t read-only on auditd_log_t)
+      ansible.builtin.shell: |
+        checkmodule -M -m -o /tmp/hsp_audit_ship.mod "{{ hsp_root }}/policy/selinux/hsp_audit_ship.te" && \
+        semodule_package -o /tmp/hsp_audit_ship.pp -m /tmp/hsp_audit_ship.mod && \
+        semodule -i /tmp/hsp_audit_ship.pp && \
+        rm -f /tmp/hsp_audit_ship.mod /tmp/hsp_audit_ship.pp
+      changed_when: true
+      when: effective_role != 'vault'
+
     - name: Deploy mutual-TLS rsyslog forwarding on managed roles to hsp-vault & hsp-mgmt
       ansible.builtin.copy:
         src: "{{ hsp_root }}/profiles/roles/role-mgmt/rsyslog-client-tls.conf"
@@ -199,7 +274,7 @@
         daemon_reload: true
       when: effective_role != 'vault'
 
-    - name: Enable core security services (sshd, auditd, nftables, rsyslog, chronyd)
+    - name: Enable core security services (auditd, nftables, rsyslog, chronyd; sshd excluded on vault)
       ansible.builtin.systemd:
         name: "{{ item }}"
         enabled: true
@@ -210,6 +285,7 @@
         - nftables
         - rsyslog
         - chronyd
+      when: not (effective_role == 'vault' and item == 'sshd')
 
     - name: Initialize AIDE database if absent
       ansible.builtin.command: aide --init
@@ -268,6 +344,7 @@
     - name: Reload auditd
       ansible.builtin.command: augenrules --load
       changed_when: true
+      failed_when: false
     - name: Reload nftables
       ansible.builtin.systemd: { name: nftables, state: restarted, enabled: true }
     - name: Restart rsyslog
@@ -466,9 +543,51 @@
             rm -f /tmp/hsp_mgmt.mod /tmp/hsp_mgmt.pp
           changed_when: true
 
-        - name: Allow SELinux rsyslog port 6514/tcp
-          ansible.builtin.command: semanage port -a -t syslogd_port_t -p tcp 6514
+        - name: Ensure SELinux labels port 6514/tcp for rsyslog TLS
+          ansible.builtin.shell: |
+            semanage port -l | grep -E 'syslog.*tcp.*6514' >/dev/null 2>&1 || \
+            semanage port -a -t syslog_tls_port_t -p tcp 6514 || \
+            semanage port -m -t syslog_tls_port_t -p tcp 6514
           changed_when: false
+          failed_when: false
+
+        - name: Create dedicated unprivileged hspportal system group
+          ansible.builtin.group:
+            name: hspportal
+            system: true
+            state: present
+
+        - name: Create dedicated unprivileged hspportal system user
+          ansible.builtin.user:
+            name: hspportal
+            group: hspportal
+            system: true
+            shell: /sbin/nologin
+            home: /nonexistent
+            create_home: false
+            state: present
+
+        - name: Grant read-only group access on /var/lib/hsp/evidence to hspportal
+          ansible.builtin.file:
+            path: /var/lib/hsp/evidence
+            state: directory
+            owner: root
+            group: hspportal
+            mode: "0750"
+
+        - name: Deploy loopback read-only hsp-portal systemd service (127.0.0.1:9443)
+          ansible.builtin.copy:
+            src: "{{ hsp_root }}/policy/systemd/hsp-portal.service"
+            dest: /etc/systemd/system/hsp-portal.service
+            remote_src: true
+            mode: "0644"
+
+        - name: Enable hsp-portal.service when compiled UI dist is present
+          ansible.builtin.systemd:
+            name: hsp-portal.service
+            enabled: true
+            state: restarted
+            daemon_reload: true
           failed_when: false
 
         - name: Restart rsyslog collector
@@ -500,6 +619,7 @@
             mode: "{{ item.mode }}"
           loop:
             - { path: /etc/hsp-vault/keys, mode: "0700" }
+            - { path: /etc/hsp-vault/host-keys, mode: "0755" }
             - { path: /var/log/hsp-vault/ingest, mode: "0750" }
             - { path: /var/lib/hsp-vault/chain, mode: "0700" }
             - { path: /var/lib/hsp-vault/exports, mode: "0700" }
@@ -528,8 +648,11 @@
             rm -f /tmp/hsp_vault.mod /tmp/hsp_vault.pp
           changed_when: true
 
-        - name: Allow SELinux rsyslog port 6514/tcp
-          ansible.builtin.command: semanage port -a -t syslogd_port_t -p tcp 6514
+        - name: Ensure SELinux labels port 6514/tcp for vault rsyslog TLS
+          ansible.builtin.shell: |
+            semanage port -l | grep -E 'syslog.*tcp.*6514' >/dev/null 2>&1 || \
+            semanage port -a -t syslog_tls_port_t -p tcp 6514 || \
+            semanage port -m -t syslog_tls_port_t -p tcp 6514
           changed_when: false
           failed_when: false
 

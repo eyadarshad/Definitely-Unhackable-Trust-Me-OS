@@ -39,6 +39,7 @@ REQUIRED_FILES = [
     "policy/selinux/hsp_gateway.te",
     "policy/selinux/hsp_database.te",
     "policy/selinux/hsp_mgmt.te",
+    "policy/selinux/hsp_audit_ship.te",
     "policy/selinux/README.md",
     "policy/yara/hsp_webshells.yar",
     "policy/nftables/hsp-gw.nft",
@@ -191,9 +192,45 @@ def main():
 
     for ks_name in ("hsp-gw.ks", "hsp-db.ks", "hsp-mgmt.ks", "hsp-vault.ks"):
         ks_txt = (ROOT / f"build/kickstart/{ks_name}").read_text(encoding="utf-8")
-        for req in ("selinux --enforcing", "--luks-version=luks2", "openscap-scanner", "scap-security-guide"):
+        for req in (
+            "selinux --enforcing",
+            "--luks-version=luks2",
+            "cryptsetup luksRemoveKey",
+            "openscap-scanner",
+            "scap-security-guide",
+        ):
             if req not in ks_txt:
                 errors.append(f"Kickstart {ks_name} missing required directive: {req}")
+
+    # Verify auditd rules capture daemon/service RCE (auid=unset) & lock immutable (-e 2)
+    audit_txt = (ROOT / "profiles/baseline/audit-hsp.rules").read_text(encoding="utf-8")
+    for req in ("hsp_service_exec", "hsp_tamper_exec", "-e 2"):
+        if req not in audit_txt:
+            errors.append(f"profiles/baseline/audit-hsp.rules missing required rule: {req}")
+
+    # Verify SELinux audit shipping & gateway port 8080 (http_cache_port_t) rules
+    if "auditd_log_t" not in (ROOT / "policy/selinux/hsp_audit_ship.te").read_text(encoding="utf-8"):
+        errors.append("policy/selinux/hsp_audit_ship.te must grant read access on auditd_log_t")
+    if "http_cache_port_t" not in (ROOT / "policy/selinux/hsp_gateway.te").read_text(encoding="utf-8"):
+        errors.append("policy/selinux/hsp_gateway.te must allow httpd_t connect to http_cache_port_t (8080)")
+
+    # Verify vault rsyslog rejects wildcard PermittedPeer and untrusted %HOSTNAME% file routing
+    vault_rs = "\n".join(
+        ln for ln in (ROOT / "profiles/roles/role-vault/rsyslog-vault-tls.conf").read_text(encoding="utf-8").splitlines()
+        if not ln.lstrip().startswith("#")
+    )
+    if "*.hsp.local" in vault_rs:
+        errors.append("rsyslog-vault-tls.conf must not allow wildcard *.hsp.local PermittedPeer")
+    if "%HOSTNAME%.jsonl" in vault_rs or "%fromhost-ip%.jsonl" not in vault_rs:
+        errors.append("rsyslog-vault-tls.conf must partition ingest files by %fromhost-ip%.jsonl")
+
+    # Verify hsp-portal.service runs under dedicated hspportal user and bootc uses bootable base image
+    portal_unit = (ROOT / "policy/systemd/hsp-portal.service").read_text(encoding="utf-8")
+    if "User=hspportal" not in portal_unit:
+        errors.append("policy/systemd/hsp-portal.service must run as dedicated User=hspportal")
+    bootc_cf = (ROOT / "build/bootc/Containerfile.rocky9-hsp").read_text(encoding="utf-8")
+    if "FROM quay.io/rockylinux/rocky:9" in bootc_cf or 'containers.bootc="1"' not in bootc_cf:
+        errors.append("Containerfile.rocky9-hsp must use a genuine bootc kernel+ostree base image")
 
     sudo_txt = (ROOT / "profiles/baseline/sudoers-hsp").read_text(encoding="utf-8")
     for req in ("use_pty", "log_input", "log_output", "logfile="):
@@ -250,7 +287,7 @@ def main():
         errors.append("build/rpm/build-yum-repo.sh must not auto-generate passphrase-less GPG keys")
 
     if args.with_vmware_lab:
-        for vm in ("hsp-gw", "hsp-mgmt", "hsp-db"):
+        for vm in ("hsp-gw", "hsp-mgmt", "hsp-db", "hsp-vault"):
             vmx_p = ROOT / f"vmware/vms/{vm}/{vm}.vmx"
             if not vmx_p.is_file():
                 errors.append(f"Missing VMware VMX: {vmx_p}")

@@ -4,8 +4,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=nobody
-Group=nobody
+User=hspportal
+Group=hspportal
 ExecStart=/usr/bin/python3 /opt/hsp/scripts/hsp-portal-server.py --bind 127.0.0.1 --port 9443
 Restart=on-failure
 RestartSec=5
@@ -15,7 +15,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadOnlyPaths=/var/lib/hsp/evidence /etc/hsp /opt/hsp/ui/dist
+ReadOnlyPaths=/var/lib/hsp/evidence /var/log/hsp /etc/hsp /opt/hsp/ui/dist
 CapabilityBoundingSet=
 RestrictNamespaces=yes
 RestrictSUIDSGID=yes
